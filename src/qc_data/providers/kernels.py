@@ -1,6 +1,51 @@
 """Kernel functions for QC-Data providers."""
 
+from dataclasses import dataclass
+from string import hexdigits
+
 import pooch
+
+# Hex digest length of each supported checksum algorithm.
+DIGEST_LENGTHS = {"md5": 32, "sha256": 64}
+
+
+@dataclass(frozen=True)
+class FileDownloadInfo:
+    """Download URL and expected checksum for one file in a dataset.
+
+    Attributes
+    ----------
+    url : str
+        Download URL of the file, such as an HTTPS URL or a Pooch DOI URL,
+        ``doi:<doi>/<file name>``.
+    checksum : str
+        Checksum of the file, as ``<algorithm>:<hex digest>``, such as ``"sha256:..."``. The
+        algorithm must be ``md5`` or ``sha256``, and the digest must have its length.
+
+    Raises
+    ------
+    ValueError
+        If the URL is empty or the checksum is malformed.
+    """
+
+    url: str
+    checksum: str
+
+    def __post_init__(self):
+        """Check that the URL and checksum are valid."""
+        if not isinstance(self.url, str) or not self.url:
+            raise ValueError(f"Invalid URL {self.url!r}: expected a non-empty string")
+
+        if isinstance(self.checksum, str):
+            algorithm, _, digest = self.checksum.partition(":")
+            # check that algorthm is supported, digest has the expected length, and only hex digits
+            expected_length = DIGEST_LENGTHS.get(algorithm.lower())
+            if len(digest) == expected_length and all(char in hexdigits for char in digest):
+                return
+        raise ValueError(
+            f"Invalid checksum {self.checksum!r}: expected 'md5:<hex digest>' or "
+            "'sha256:<hex digest>'"
+        )
 
 
 def list_pooch_registry(
