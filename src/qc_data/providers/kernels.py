@@ -1,5 +1,6 @@
 """Kernel functions for QC-Data providers."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from string import hexdigits
 
@@ -83,3 +84,57 @@ def list_pooch_registry(
         files = [prefix + name[len(prefix) :].split("/")[0] for name in files]
 
     return sorted(set(files))
+
+
+def list_paths(
+    file_paths: Collection[str], target_path: str = "", recursive: bool = False
+) -> list[str]:
+    """List the files and folders from a collection of paths inside a requested path.
+
+    Parameters
+    ----------
+    file_paths : Collection[str]
+        Collection of relative paths to files and folders.
+    target_path : str, optional
+        File or folder to list. Defaults to "" (the collection's root).
+    recursive : bool, optional
+        List all descendant files if True, or only immediate children if False. Defaults to False.
+
+    Returns
+    -------
+    list[str]
+        Sorted paths relative to the collection's root. If the request names a file, return its path
+        as the only entry.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``target_path`` is not a file or folder of the dataset.
+    TypeError
+        If ``file_paths`` is not a collection of strings, or is a string itself.
+    """
+    if not isinstance(file_paths, Collection) or isinstance(file_paths, str):
+        raise TypeError("Expected a collection of file paths, such as ['data/a.csv'].")
+
+    target_path = target_path.strip("/")
+    # if requesting a file, return it as only entry
+    if target_path in file_paths:
+        return [target_path]
+
+    # add / to prefix if not root ""
+    prefix = f"{target_path}/" if target_path else ""
+    entries = set()
+    for file_path in file_paths:
+        if not file_path.startswith(prefix):
+            continue
+        if recursive:
+            entries.add(file_path)
+        else:
+            relative_path = file_path.removeprefix(prefix)
+            # get only immediate children of the requested folder
+            child_name = relative_path.split("/", 1)[0]
+            entries.add(prefix + child_name)
+
+    if target_path and not entries:
+        raise FileNotFoundError(f"{target_path!r} is not a file or folder in the dataset")
+    return sorted(entries)
