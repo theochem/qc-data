@@ -5,6 +5,7 @@ import re
 import pytest
 
 from qc_data.providers.kernels import (
+    is_valid_path_component,
     list_paths,
     validate_paths,
 )
@@ -58,3 +59,22 @@ def test_validate_paths_on_valid_input(file_paths):
 def test_validate_paths_raises(file_paths, expected_error, message):
     with pytest.raises(expected_error, match=re.escape(message)):
         validate_paths(file_paths)
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        pytest.param("a.csv", True, id="filename"),
+        pytest.param(".hidden", True, id="hidden-file"),
+        pytest.param("a..b", True, id="filename-with-double-dots"),
+        pytest.param("", False, id="empty-string"),
+        pytest.param(".", False, id="current-directory"),
+        pytest.param("..", False, id="parent-directory"),
+        pytest.param("a/b", False, id="forward-slash"),
+        pytest.param(r"a\b", False, id="backslash"),
+        pytest.param("a:b", False, id="colon in name"),
+        pytest.param("a\0b", False, id="nul character"),
+    ],
+)
+def test_is_valid_path_component(name, expected):
+    assert is_valid_path_component(name) is expected

@@ -173,7 +173,7 @@ def validate_paths(file_paths: Collection[str]) -> None:
             raise ValueError(
                 f"Invalid dataset path {path!r}, it is inside the reserved {RESERVED_DIR!r} folder"
             )
-        if not all(is_path_component(part) for part in parts):
+        if not all(is_valid_path_component(part) for part in parts):
             raise ValueError(f"Invalid dataset path {path!r}. Use a normalized relative path.")
 
         # check that file paths are distinct case-insensitively
@@ -204,8 +204,8 @@ def validate_paths(file_paths: Collection[str]) -> None:
             seen_folders[parent_key] = parent_dir
 
 
-def is_path_component(name: str) -> bool:
-    """Return True if a file or folder name is a valid path component, False otherwise.
+def is_valid_path_component(name: str) -> bool:
+    """Return True if name is a valid path component (valid file or folder name), False otherwise.
 
     Parameters
     ----------
