@@ -6,6 +6,9 @@ from string import hexdigits
 
 import pooch
 
+# Top-level folder of each qc-data inside the cache directory
+RESERVED_DIR = ".qc-data"
+
 # Hex digest length of each supported checksum algorithm.
 DIGEST_LENGTHS = {"md5": 32, "sha256": 64}
 
@@ -138,3 +141,80 @@ def list_paths(
     if target_path and not entries:
         raise FileNotFoundError(f"{target_path!r} is not a file or folder in the dataset")
     return sorted(entries)
+
+
+def validate_paths(file_paths: Collection[str]) -> None:
+    """Check that every file path of a collection can be saved safely in cache directory.
+
+    Each path must name a file and be relative, with no empty components, ``.``, or ``..``. Paths
+    cannot contain backslashes, colons, or NUL. Files cannot be in the reserved
+    :const:`RESERVED_DIR` folder. Paths are compared case-insensitively, so the cache looks the same
+    on every file system.
+
+    Parameters
+    ----------
+    file_paths : Collection[str]
+        Paths to files relative to a common root.
+
+    Raises
+    ------
+    TypeError
+        If ``file_paths`` is a single string.
+    ValueError
+        If a path is invalid or two entries conflict. The message names the paths involved.
+    """
+    if isinstance(file_paths, str):
+        raise TypeError("Expected a collection of file paths, such as ['data/a.csv'].")
+
+    seen_paths = {}
+    for path in sorted(file_paths):
+        parts = path.split("/")
+        if parts[0].casefold() == RESERVED_DIR.casefold():
+            raise ValueError(
+                f"Invalid dataset path {path!r}, it is inside the reserved {RESERVED_DIR!r} folder"
+            )
+        if not all(is_path_component(part) for part in parts):
+            raise ValueError(f"Invalid dataset path {path!r}. Use a normalized relative path.")
+
+        # check that file paths are distinct case-insensitively
+        path_key = path.casefold()
+        previous_path = seen_paths.get(path_key)
+        if previous_path is not None and previous_path != path:
+            raise ValueError(f"{previous_path!r} and {path!r} collide case-insensitively.")
+        seen_paths[path_key] = path
+
+    # for each parent folder of each path, check that the folder is not a file in file_paths,
+    # and that it is spelled the same in every path (e.g. "data/a" and "Data/b" collide)
+    seen_folders = {}
+    for path in seen_paths.values():
+        parent_dir = path
+        while "/" in parent_dir:
+            parent_dir = parent_dir.rsplit("/", 1)[0]
+            parent_key = parent_dir.casefold()
+            conflicting_file = seen_paths.get(parent_key)
+            if conflicting_file is not None:
+                raise ValueError(f"File {conflicting_file!r} is also a parent folder of {path!r}.")
+
+            # check that the parent folder is spelled the same in every path
+            seen_parent = seen_folders.get(parent_key)
+            if seen_parent is not None and seen_parent != parent_dir:
+                raise ValueError(
+                    f"Folders {seen_parent!r} and {parent_dir!r} collide case-insensitively."
+                )
+            seen_folders[parent_key] = parent_dir
+
+
+def is_path_component(name: str) -> bool:
+    """Return True if a file or folder name is a valid path component, False otherwise.
+
+    Parameters
+    ----------
+    name : str
+        Name of a file or folder.
+
+    Returns
+    -------
+    bool
+        True if the name is valid, False otherwise.
+    """
+    return name not in ("", ".", "..") and not any(char in name for char in ("/", "\\", ":", "\0"))
