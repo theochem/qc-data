@@ -1,9 +1,12 @@
 """Tests for provider kernel functions"""
 
+import re
+
 import pytest
 
 from qc_data.providers.kernels import (
     list_paths,
+    validate_paths,
 )
 
 
@@ -21,3 +24,37 @@ def test_list_paths_raises_on_string():
     """Reject a passed string instead of a collection of file paths."""
     with pytest.raises(TypeError, match="collection of file paths"):
         list_paths("data/a.csv", "ata")
+
+
+@pytest.mark.parametrize(
+    "file_paths",
+    [
+        pytest.param(["Data/a.csv", "Data/sub/b.csv", "Data/.qc-data/info"], id="shared-folder"),
+        pytest.param(["train/Data/a.csv", "test/data/a.csv"], id="shared-name-different-trees"),
+        pytest.param(["data", "dataset/a.csv"], id="shared-partial-name"),
+        pytest.param([".qc-data-backup/info"], id="shared-partial-name-with-reserved"),
+        pytest.param([], id="empty-collection"),
+    ],
+)
+def test_validate_paths_on_valid_input(file_paths):
+    """Test that validate_paths runs without error on valid input."""
+    assert validate_paths(file_paths) is None
+
+
+@pytest.mark.parametrize(
+    "file_paths, expected_error, message",
+    [
+        pytest.param(["Data/a", "data/b"], ValueError, "case-insensitively", id="root-case-clash"),
+        pytest.param(["x/D/a", "x/d/b"], ValueError, "case-insensitively", id="nested-case-clash"),
+        pytest.param(["Data", "data/sub/a"], ValueError, "parent folder", id="file-as-ancestor"),
+        pytest.param(["data/"], ValueError, "normalized relative path", id="trailing-slash"),
+        pytest.param(["./data/aaa"], ValueError, "normalized relative path", id="leading-dot"),
+        pytest.param(["data/./aaa"], ValueError, "normalized relative path", id="internal-dot"),
+        pytest.param(["../data/aa"], ValueError, "normalized relative path", id="leading-parent"),
+        pytest.param(["b/../aa"], ValueError, "normalized relative path", id="internal-parent"),
+        pytest.param("README", TypeError, "collection of file paths", id="single-string"),
+    ],
+)
+def test_validate_paths_raises(file_paths, expected_error, message):
+    with pytest.raises(expected_error, match=re.escape(message)):
+        validate_paths(file_paths)
