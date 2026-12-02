@@ -5,6 +5,7 @@ import re
 import pytest
 
 from qc_data.providers.kernels import (
+    FileDownloadInfo,
     is_valid_path_component,
     list_paths,
     validate_paths,
@@ -78,3 +79,44 @@ def test_validate_paths_raises(file_paths, expected_error, message):
 )
 def test_is_valid_path_component(name, expected):
     assert is_valid_path_component(name) is expected
+
+
+@pytest.mark.parametrize(
+    "url, checksum, message",
+    [
+        pytest.param("", "sha256:" + "0" * 64, "Invalid URL", id="empty-url"),
+        pytest.param(None, "sha256:" + "0" * 64, "Invalid URL", id="none-url"),
+        pytest.param("https://x/a", "sha-256:" + "0" * 64, "Invalid checksum", id="sha256-hyphen"),
+        pytest.param("https://x/a", "sha256:" + "0" * 63, "Invalid checksum", id="short-sha256"),
+        pytest.param("https://x/a", "sha256:" + "g" * 64, "Invalid checksum", id="non-hex-sha256"),
+        pytest.param("https://x/a", "0" * 64, "Invalid checksum", id="missing-algorithm"),
+        pytest.param("https://x/a", "md5:" + "0" * 64, "Invalid checksum", id="long-md5"),
+        pytest.param("https://x/a", "sha512:" + "0" * 128, "Invalid checksum", id="no-sha512"),
+        pytest.param("https://x/a", 5, "Invalid checksum", id="integer-checksum"),
+    ],
+)
+def test_file_download_info_raises(url, checksum, message):
+    """Reject an empty URL or a malformed checksum before it can be cached."""
+    with pytest.raises(ValueError, match=message):
+        FileDownloadInfo(url=url, checksum=checksum)
+
+
+@pytest.mark.parametrize(
+    "checksum",
+    [
+        pytest.param("md5:" + "f" * 32, id="md5"),
+        pytest.param("sha256:" + "aAbBcCdDeEfF0123" * 4, id="sha256-mixed-case-hex"),
+    ],
+)
+def test_file_download_info_accepts_valid_checksums(checksum):
+    """Test that FileDownloadInfo accepts valid checksums and preserves them."""
+    info = FileDownloadInfo(url="https://x/a", checksum=checksum)
+    assert info.checksum == checksum
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://localhost:8000/a", "ftp://x/file", "sftp://x/file", "doi:10.5281/zenodo.1/a b.txt"],
+)
+def test_file_download_info_accepts_different_url_protocols(url):
+    assert FileDownloadInfo(url, "SHA256:" + "0" * 64).url == url
