@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .kernels import RESERVED_DIR, FileDownloadInfo
+from .kernels import RESERVED_DIR, FileDownloadInfo, validate_paths
 
 # schema version of the manifest (how to read files and checksums), increment when format changes
 MANIFEST_SCHEMA = 1
@@ -71,6 +71,74 @@ def _typed(value):
     if isinstance(value, (str, bool, int, float)):
         return [type(value).__name__, value]
     raise TypeError(f"Can't encode {value!r} of type {type(value).__name__}")
+
+
+def read_manifest(manifest: Path) -> tuple[str | None, dict[str, FileDownloadInfo]]:
+    """Read a manifest file and return the dataset identity and download information of each file.
+
+    Parameters
+    ----------
+    manifest : Path
+        Path to the manifest file to read.
+
+    Returns
+    -------
+    tuple[str | None, dict[str, FileDownloadInfo]]
+        Dataset identity as a string (a lowercase SHA256 hex digest), and download information for
+        each dataset file as a dictionary mapping each file's relative path to a FileDownloadInfo
+        object. The paths are relative to the dataset's cache. Missing or malformed manifests return
+        ``(None, {})``.
+
+    Raises
+    ------
+    OSError
+        If reading the manifest fails for a reason other than a missing file.
+    """
+    cache_miss = None, {}
+    try:
+        content = manifest.read_bytes()
+    except FileNotFoundError:
+        return cache_miss
+
+    # ignore manifest if data is malformed or not a dictionary
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return cache_miss
+    if not isinstance(data, dict):
+        return cache_miss
+
+    # ignore manifest unless schema is exactly the int MANIFEST_SCHEMA
+    schema = data.get("schema")
+    if type(schema) is not int or schema != MANIFEST_SCHEMA:
+        return cache_miss
+
+    # ignore manifest if identity not a 64-character lowercase hex string
+    identity = data.get("identity")
+    if (
+        not isinstance(identity, str)
+        or len(identity) != 64
+        or any(char not in "0123456789abcdef" for char in identity)
+    ):
+        return cache_miss
+
+    # ignore manifest if files is not a dictionary
+    file_entries = data.get("files")
+    if not isinstance(file_entries, dict):
+        return cache_miss
+
+    # dictionary mapping each file's relative path to a FileDownloadInfo object
+    download_info = {}
+    # ignore manifest if any file entry is not a {url, checksum} dictionary or any path is invalid
+    try:
+        for path, entry in file_entries.items():
+            if not isinstance(entry, dict):
+                return cache_miss
+            download_info[path] = FileDownloadInfo(url=entry["url"], checksum=entry["checksum"])
+        validate_paths(download_info.keys())
+    except (KeyError, ValueError):
+        return cache_miss
+    return identity, download_info
 
 
 def write_manifest(
