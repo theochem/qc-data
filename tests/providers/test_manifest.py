@@ -7,7 +7,12 @@ from datetime import date
 import pytest
 
 from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.manifest import MANIFEST_SCHEMA, dataset_identity, write_manifest
+from qc_data.providers.manifest import (
+    MANIFEST_SCHEMA,
+    dataset_identity,
+    read_manifest,
+    write_manifest,
+)
 
 
 @pytest.mark.parametrize(
@@ -20,14 +25,14 @@ from qc_data.providers.manifest import MANIFEST_SCHEMA, dataset_identity, write_
         pytest.param("files", ["a", "b"], ["b", "a"], id="array-ordering"),
     ],
 )
-def test_setting_changes_affect_identity(key, settings_v1, settings_v2):
+def test_dataset_identity_changes_with_settings(key, settings_v1, settings_v2):
     """Test that changing a setting changes the dataset identity."""
     assert dataset_identity("provider", {key: settings_v1}) != dataset_identity(
         "provider", {key: settings_v2}
     )
 
 
-def test_provider_changes_affect_identity():
+def test_dataset_identity_changes_with_provider():
     """Test that changing the provider changes the dataset identity."""
     settings = {"ref": "v1"}
     assert dataset_identity("provider_a", settings) != dataset_identity("provider_b", settings)
@@ -42,29 +47,74 @@ def test_provider_changes_affect_identity():
         pytest.param({"extra": {"a": 1, "b": 2}}, {"extra": {"b": 2, "a": 1}}, id="nested-keys"),
     ],
 )
-def test_reordered_keys_maintain_identity(before, after):
+def test_dataset_identity_ignores_key_order(before, after):
     """Test that the order of settings in a table does not affect the dataset identity."""
     assert dataset_identity("provider", before) == dataset_identity("provider", after)
 
 
-def test_write_manifest_consistency(tmp_path):
-    """Test the manifest is written correctly."""
+@pytest.mark.parametrize(
+    "manifest_content",
+    [
+        pytest.param(b"{not json", id="invalid-json"),
+        pytest.param(b"[]", id="array-instead-of-object"),
+        pytest.param(b"\xff", id="invalid-utf8"),
+    ],
+)
+def test_read_manifest_cache_miss_for_malformed_data(tmp_path, manifest_content):
+    """Test that malformed manifest data is ignored and returns a cache miss."""
+    manifest = tmp_path / "manifest.json"
+    manifest.write_bytes(manifest_content)
+
+    assert read_manifest(manifest) == (None, {})
+
+
+def test_read_manifest_cache_miss_for_deeply_nested_json(tmp_path):
+    """Test that deeply nested manifest data is ignored and returns a cache miss."""
+    manifest = tmp_path / "manifest.json"
+    # write a list nested 100,000 times
+    manifest.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+
+    assert read_manifest(manifest) == (None, {})
+
+
+@pytest.mark.parametrize("missing_field", ["identity", "files"])
+def test_read_manifest_cache_miss_for_missing_field(tmp_path, missing_field):
+    """A manifest missing either required field is a cache miss."""
+    manifest = tmp_path / "manifest.json"
+    data = {
+        "schema": MANIFEST_SCHEMA,
+        "identity": "0" * 64,
+        "files": {"a": {"url": "https://example.org/a", "checksum": "md5:" + "a" * 32}},
+    }
+    del data[missing_field]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    assert read_manifest(manifest) == (None, {})
+
+
+def test_read_manifest_cache_miss_for_file_and_directory_conflict(tmp_path):
+    """Test that a manifest with a file and directory with the same path is a cache miss."""
+    manifest = tmp_path / "manifest.json"
+    entry = {"url": "https://example.org/a", "checksum": "md5:" + "a" * 32}
+    data = {
+        "schema": MANIFEST_SCHEMA,
+        "identity": "0" * 64,
+        "files": {"a": entry, "a/b": entry},
+    }
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    assert read_manifest(manifest) == (None, {})
+
+
+def test_manifest_read_write_consistency(tmp_path):
+    """Test that writing a manifest and reading it back gives the same information."""
     manifest_path = tmp_path / ".qc-data" / "manifest.json"
     info_a = FileDownloadInfo(url="https://example.org/a", checksum="md5:" + "a" * 32)
     info_b = FileDownloadInfo(url="https://example.org/b", checksum="md5:" + "b" * 32)
-    write_manifest(manifest_path, "identity", {"b": info_b, "a": info_a})
-
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    # this should be the current manifest format or SCHEMA
-    assert data == {
-        "schema": MANIFEST_SCHEMA,
-        "identity": "identity",
-        "files": {
-            "a": {"url": info_a.url, "checksum": info_a.checksum},
-            "b": {"url": info_b.url, "checksum": info_b.checksum},
-        },
-    }
-    assert list(data["files"]) == ["a", "b"]
+    identity = dataset_identity("provider", {})
+    write_manifest(manifest_path, identity, {"b": info_b, "a": info_a})
+    # reading the manifest back gives each path its own download information
+    assert read_manifest(manifest_path) == (identity, {"a": info_a, "b": info_b})
 
 
 def test_failed_manifest_write(tmp_path, monkeypatch):
