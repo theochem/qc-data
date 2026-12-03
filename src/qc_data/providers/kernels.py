@@ -6,7 +6,7 @@ from string import hexdigits
 
 import pooch
 
-# Top-level folder of each qc-data inside the cache directory
+# Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
 RESERVED_DIR = ".qc-data"
 
 # Hex digest length of each supported checksum algorithm.
