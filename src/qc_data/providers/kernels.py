@@ -4,8 +4,6 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from string import hexdigits
 
-import pooch
-
 # Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
 RESERVED_DIR = ".qc-data"
 
@@ -50,43 +48,6 @@ class FileDownloadInfo:
             f"Invalid checksum {self.checksum!r}: expected 'md5:<hex digest>' or "
             "'sha256:<hex digest>'"
         )
-
-
-def list_pooch_registry(
-    downloader: pooch.Pooch, path: str = "", recursive: bool = False
-) -> list[str]:
-    """List files and directories from a Pooch registry.
-
-    Parameters
-    ----------
-    downloader : pooch.Pooch
-        An initialized Pooch instance.
-    path : str, optional
-        The path within the registry to list. Defaults to "" (root).
-    recursive : bool, optional
-        Whether to list files recursively. Defaults to False.
-
-    Returns
-    -------
-    list[str]
-        A list of file and directory paths within the registry.
-    """
-    files = downloader.registry_files
-    path = path.strip("/")
-
-    # single file case
-    if path in files:
-        return [path]
-
-    # directory case
-    prefix = f"{path}/" if path else ""
-    files = [name for name in files if name.startswith(prefix)]
-
-    # if not recursive, only return the immediate children of the directory
-    if not recursive:
-        files = [prefix + name[len(prefix) :].split("/")[0] for name in files]
-
-    return sorted(set(files))
 
 
 def list_paths(
@@ -166,7 +127,7 @@ def validate_paths(file_paths: Collection[str]) -> None:
     if isinstance(file_paths, str):
         raise TypeError("Expected a collection of file paths, such as ['data/a.csv'].")
 
-    seen_paths = {}
+    seen_file_paths = {}
     for path in sorted(file_paths):
         parts = path.split("/")
         if parts[0].casefold() == RESERVED_DIR.casefold():
@@ -178,26 +139,31 @@ def validate_paths(file_paths: Collection[str]) -> None:
 
         # check that file paths are distinct case-insensitively
         path_key = path.casefold()
-        previous_path = seen_paths.get(path_key)
+        previous_path = seen_file_paths.get(path_key)
         if previous_path is not None and previous_path != path:
             raise ValueError(f"{previous_path!r} and {path!r} collide case-insensitively.")
-        seen_paths[path_key] = path
+        seen_file_paths[path_key] = path
 
     # for each parent folder of each path, check that the folder is not a file in file_paths,
     # and that it is spelled the same in every path (e.g. "data/a" and "Data/b" collide)
     seen_folders = {}
-    for path in seen_paths.values():
+    for path in seen_file_paths.values():
         parent_dir = path
         while "/" in parent_dir:
             parent_dir = parent_dir.rsplit("/", 1)[0]
             parent_key = parent_dir.casefold()
-            conflicting_file = seen_paths.get(parent_key)
+            seen_parent = seen_folders.get(parent_key)
+            # stop checking parents if we reach a parent that is already a parent of a previous path
+            if seen_parent == parent_dir:
+                break
+
+            # raise an error if a parent folder is also a file in file_paths
+            conflicting_file = seen_file_paths.get(parent_key)
             if conflicting_file is not None:
                 raise ValueError(f"File {conflicting_file!r} is also a parent folder of {path!r}.")
 
             # check that the parent folder is spelled the same in every path
-            seen_parent = seen_folders.get(parent_key)
-            if seen_parent is not None and seen_parent != parent_dir:
+            if seen_parent is not None:
                 raise ValueError(
                     f"Folders {seen_parent!r} and {parent_dir!r} collide case-insensitively."
                 )
