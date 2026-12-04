@@ -147,9 +147,9 @@ def validate_paths(file_paths: Collection[str]) -> None:
     """Check that every file path of a collection can be saved safely in cache directory.
 
     Each path must name a file and be relative, with no empty components, ``.``, or ``..``. Paths
-    cannot contain backslashes, colons, or NUL. Files cannot be in the reserved
-    :const:`RESERVED_DIR` folder. Paths are compared case-insensitively, so the cache looks the same
-    on every file system.
+    cannot contain backslashes, colons, or NUL, and no component can end with a dot or a space,
+    as Windows drops it. Files cannot be in the reserved :const:`RESERVED_DIR` folder. Paths are
+    compared case-insensitively, so the cache looks the same on every file system.
 
     Parameters
     ----------
@@ -217,4 +217,10 @@ def is_valid_path_component(name: str) -> bool:
     bool
         True if the name is valid, False otherwise.
     """
-    return name not in ("", ".", "..") and not any(char in name for char in ("/", "\\", ":", "\0"))
+    # filename not empty, not . or .., and does not contain / \ : NUL
+    # ending with . or space is dropped on Windows so it is not allowed
+    return (
+        name not in ("", ".", "..")
+        and not name.endswith((".", " "))
+        and not any(char in name for char in ("/", "\\", ":", "\0"))
+    )

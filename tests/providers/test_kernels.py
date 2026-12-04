@@ -54,6 +54,8 @@ def test_validate_paths_on_valid_input(file_paths):
         pytest.param(["data/./aaa"], ValueError, "normalized relative path", id="internal-dot"),
         pytest.param(["../data/aa"], ValueError, "normalized relative path", id="leading-parent"),
         pytest.param(["b/../aa"], ValueError, "normalized relative path", id="internal-parent"),
+        pytest.param(["xyz.dat", "xyz.dat."], ValueError, "'xyz.dat.'", id="windows-trailing-dot"),
+        pytest.param(["xyz.dat", "xyz.dat "], ValueError, "'xyz.dat '", id="windows-space"),
         pytest.param("README", TypeError, "collection of file paths", id="single-string"),
     ],
 )
@@ -75,6 +77,8 @@ def test_validate_paths_raises(file_paths, expected_error, message):
         pytest.param(r"a\b", False, id="backslash"),
         pytest.param("a:b", False, id="colon in name"),
         pytest.param("a\0b", False, id="nul character"),
+        pytest.param("a.dat.", False, id="trailing-dot"),
+        pytest.param("a.dat ", False, id="trailing-space"),
     ],
 )
 def test_is_valid_path_component(name, expected):
