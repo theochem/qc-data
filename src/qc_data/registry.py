@@ -7,13 +7,14 @@ from typing import Any
 
 @dataclass
 class DatasetRegistry:
-    """Datasets regristry of client packages, each with their providers and settings.
+    """Datasets registry of client packages, each with their providers and settings.
 
     The registry is read from a TOML string with all settings needed by the provider to fetch
-    the dataset. This class only parses and stores the data. Each ``[datasets.<name>]`` table
-    corresponds to a dataset, ``<name>`` is the dataset name. Each dataset's ``provider`` key names
-    its corresponding provider class, e.g., ``"zenodo"``. The other keys are dataset-specific
-    provider settings. Each provider docstring describes its corresponding settings.
+    the datasets. Each ``[datasets.<name>]`` table corresponds to a dataset where ``<name>`` is the
+    dataset name. A registry can have several datasets, each one with its own provider. A dataset
+    ``provider`` key names its corresponding provider class, e.g., ``"zenodo"`` for
+    ``ZenodoProvider``. The other keys are dataset-specific provider settings. Each provider's
+    settings are described in its documentation. This class only parses and stores the data.
 
     Attributes
     ----------
@@ -27,7 +28,7 @@ class DatasetRegistry:
 
         [datasets.footstep_obesity]
         provider = "zenodo"
-        doi = "10.5281/zenodo.23916360"  # zenodo DOI of the dataset (needed by the Zenodo provider)
+        doi = "10.5281/zenodo.23916360"  # Zenodo DOI of the dataset (needed by the Zenodo provider)
     """
 
     datasets: dict[str, dict[str, Any]] = field(default_factory=dict)
