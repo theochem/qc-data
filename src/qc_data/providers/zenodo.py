@@ -1,4 +1,6 @@
-"""Implementation of Zenodo data provider"""
+"""Implementation of Zenodo data provider."""
+
+from __future__ import annotations
 
 from pathlib import Path
 
@@ -9,53 +11,23 @@ from .kernels import list_pooch_registry
 
 
 class ZenodoProvider(BaseProvider):
-    """Zenodo data provider class."""
+    """Resolve files and their published MD5 checksums from one Zenodo record."""
 
-    def list(self, dataset: dict, path: str = "", recursive: bool = False) -> list[str]:
-        """List files and directories in a Zenodo dataset.
+    provider = "zenodo"
 
-        Parameters
-        ----------
-        dataset : dict
-            The Zenodo dataset to list.
-        path : str, optional
-            The path within the dataset to list.
-        recursive : bool, optional
-            Whether to list recursively.
-
-        Returns
-        -------
-        list[str]
-            A list of files and directories in the specified path.
-        """
-
-        downloader = self._create_pooch(dataset, Path(".cache"))
+    def list(self, name: str, path: str = "", recursive: bool = False) -> list[str]:
+        # get dataset info and cache directory, check that provider matches
+        dataset, cache_dir = self._dataset(name)
+        downloader = self._create_pooch(dataset, cache_dir)
         return list_pooch_registry(downloader, path, recursive=recursive)
 
-    def fetch(
-        self, dataset: dict, cache_dir: Path, path: str = "", recursive: bool = True
-    ) -> list[Path]:
-        """Fetch a file or directory from a Zenodo dataset
-
-        Parameters
-        ----------
-        dataset : dict
-            The Zenodo dataset to fetch from.
-        cache_dir : Path
-            The directory to cache the fetched file or directory.
-        path : str, optional
-            The path within the dataset to fetch.
-        recursive : bool, optional
-            Whether to fetch recursively.
-
-        Returns
-        -------
-        list[Path]
-            Local paths to the fetched files.
-        """
+    def fetch(self, name: str, path: str = "", recursive: bool = True) -> list[Path]:
+        # get dataset info and cache directory, check that provider matches
+        dataset, cache_dir = self._dataset(name)
         downloader = self._create_pooch(dataset, cache_dir)
-        files = list_pooch_registry(downloader, path, recursive=recursive)
-        return [Path(downloader.fetch(name)) for name in files]
+        # list and fetch only entries that are in the registry, ignores non-registered files
+        entries = list_pooch_registry(downloader, path, recursive=recursive)
+        return [Path(downloader.fetch(entry)) for entry in entries if entry in downloader.registry]
 
     def _create_pooch(self, dataset: dict, cache_dir: Path) -> pooch.Pooch:
         """Initialize Pooch for a Zenodo dataset.
