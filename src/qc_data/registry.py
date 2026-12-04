@@ -21,14 +21,6 @@ class DatasetRegistry:
     datasets : dict[str, dict[str, Any]]
         Settings corresponding to each dataset, keys are the dataset names, values are the dataset
         settings as a dictionary.
-
-    Examples
-    --------
-    .. code-block:: toml
-
-        [datasets.footstep_obesity]
-        provider = "zenodo"
-        doi = "10.5281/zenodo.23916360"  # Zenodo DOI of the dataset (needed by the Zenodo provider)
     """
 
     datasets: dict[str, dict[str, Any]] = field(default_factory=dict)
