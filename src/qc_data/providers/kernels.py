@@ -127,8 +127,15 @@ def validate_paths(file_paths: Collection[str]) -> None:
     if isinstance(file_paths, str):
         raise TypeError("Expected a collection of file paths, such as ['data/a.csv'].")
 
+    paths = list(file_paths)
+    # raise error and identify the first non-string path, if any
+    for path in paths:
+        if not isinstance(path, str):
+            raise ValueError(f"Invalid dataset path {path!r}. Expected a string.")
+    paths.sort()
+
     seen_file_paths = {}
-    for path in sorted(file_paths):
+    for path in paths:
         parts = path.split("/")
         if parts[0].casefold() == RESERVED_DIR.casefold():
             raise ValueError(

@@ -57,6 +57,8 @@ def test_validate_paths_on_valid_input(file_paths):
         pytest.param(["xyz.dat", "xyz.dat."], ValueError, "'xyz.dat.'", id="windows-trailing-dot"),
         pytest.param(["xyz.dat", "xyz.dat "], ValueError, "'xyz.dat '", id="windows-space"),
         pytest.param("README", TypeError, "collection of file paths", id="single-string"),
+        pytest.param([None], ValueError, "Invalid dataset path None", id="null-path"),
+        pytest.param(["H.dat", 7], ValueError, "Invalid dataset path 7", id="mixed-path-types"),
     ],
 )
 def test_validate_paths_raises(file_paths, expected_error, message):
