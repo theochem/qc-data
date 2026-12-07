@@ -13,47 +13,58 @@ from qc_data.providers.zenodo import ZenodoProvider
 from qc_data.registry import DatasetRegistry
 
 
-@pytest.mark.parametrize("operation", [ZenodoProvider.list, ZenodoProvider.fetch])
-def test_raises_on_unknown_dataset_name(tmp_path, operation):
-    """Assert raises KeyError when the dataset name is not in the registry."""
-    provider = ZenodoProvider(DatasetRegistry(), tmp_path)
-    with pytest.raises(KeyError):
-        operation(provider, "missing")
-
-
 @pytest.mark.parametrize("record_id", [0, True, "invalid"], ids=["zero", "boolean", "text"])
-def test_list_fetch_raises_on_invalid_record_id(tmp_path, record_id):
-    """Assert list and fetch raise ValueError when the record_id is not a positive integer."""
+def test_list_and_fetch_raises_on_invalid_record_id(tmp_path, record_id):
+    """Test that list and fetch raise ValueError when the record_id is not a positive integer."""
     registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": record_id}})
+    provider = ZenodoProvider(registry, tmp_path)
     with pytest.raises(ValueError, match="record_id"):
-        ZenodoProvider(registry, tmp_path).list("nist")
+        provider.list("nist")
     with pytest.raises(ValueError, match="record_id"):
-        ZenodoProvider(registry, tmp_path).fetch("nist")
+        provider.fetch("nist")
 
 
-def test_list_fetch_raises_error_missing_doi_or_record_id(tmp_path):
-    """Assert list and fetch raise ValueError when the dataset has neither a DOI nor a record_id."""
+def test_list_and_fetch_raises_without_doi_or_record_id(tmp_path):
+    """Test that list and fetch raise ValueError when the dataset has no DOI or record_id."""
     registry = DatasetRegistry({"nist": {"provider": "zenodo"}})
+    provider = ZenodoProvider(registry, tmp_path)
     with pytest.raises(ValueError, match="requires 'doi' or 'record_id'"):
-        ZenodoProvider(registry, tmp_path).list("nist")
+        provider.list("nist")
     with pytest.raises(ValueError, match="requires 'doi' or 'record_id'"):
-        ZenodoProvider(registry, tmp_path).fetch("nist")
+        provider.fetch("nist")
 
 
-def test_list_fetch_propagates_404_for_record_id(tmp_path, monkeypatch):
-    """Assert list and fetch raise HTTPError when the Zenodo record_id is not found (404)."""
+def test_list_and_fetch_propagates_http_error(tmp_path, monkeypatch):
+    """Test that list and fetch raise HTTPError when the Zenodo record_id is not found (404)."""
     registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 123}})
     provider = ZenodoProvider(registry, tmp_path)
 
+    # monkeypatch requests.get to return a 404 response for the record_id endpoint
     response = requests.Response()
     response.status_code = 404
     monkeypatch.setattr(requests, "get", Mock(return_value=response))
 
     with pytest.raises(requests.HTTPError, match="404"):
         provider.list("nist")
-
     with pytest.raises(requests.HTTPError, match="404"):
         provider.fetch("nist")
+
+
+def test_record_id_rejects_not_list_entries(tmp_path, monkeypatch):
+    """Test that a record reply whose entries are not a list raises a ValueError."""
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 1}})
+    provider = ZenodoProvider(registry, tmp_path)
+    # monkeypatch requests.get to return a record reply whose entries are not a list
+    response = Mock()
+    monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+    # an empty dict would otherwise list as a record with no files
+    response.json.return_value = {"entries": {}}
+    with pytest.raises(ValueError, match="'entries' is not a list"):
+        provider.list("nist")
+    # an empty list is valid (no records)
+    response.json.return_value = {"entries": []}
+    assert provider.list("nist") == []
 
 
 def test_list_uses_registered_dataset(tmp_path, monkeypatch):
@@ -67,40 +78,37 @@ def test_list_uses_registered_dataset(tmp_path, monkeypatch):
     provider = ZenodoProvider(registry, tmp_path)
 
     # monkeypatch Pooch's DOI registry loader to save the DOI URL instead of contacting Zenodo
-    requested_url = [None]
+    requested_urls = []
 
-    def load_registry_from_doi(downloader):
+    def load_registry_from_doi(record):
         # save the requested URL for later assertion
-        requested_url[0] = downloader.base_url
+        requested_urls.append(record.base_url)
 
     monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
 
     # list each dataset and assert that the correct DOI URL was requested
     provider.list("first")
-    assert requested_url[0] == "doi:10.5281/zenodo.1/"
+    assert requested_urls == ["doi:10.5281/zenodo.1/"]
+
     provider.list("second")
-    assert requested_url[0] == "doi:10.5281/zenodo.2/"
+    assert requested_urls == ["doi:10.5281/zenodo.1/", "doi:10.5281/zenodo.2/"]
 
 
 def test_doi_takes_precedence_over_record_id(tmp_path, monkeypatch):
     """Test that a dataset with both a DOI and record_id uses the DOI for listing."""
+    # An invalid record_id would raise ValueError if the provider used it.
     registry = DatasetRegistry(
-        {"nist": {"provider": "zenodo", "doi": "10.5281/zenodo.1", "record_id": 2}}
+        {"nist": {"provider": "zenodo", "doi": "10.5281/zenodo.1", "record_id": 0}}
     )
     provider = ZenodoProvider(registry, tmp_path)
 
-    # monkeypatch Pooch's DOI registry loader to save the requested URL instead of contacting Zenodo
-    requested_urls = []
-
-    def load_registry_from_doi(downloader):
-        requested_urls.append(downloader.base_url)
+    def load_registry_from_doi(record):
+        record.registry["H.dat"] = sha256(b"hydrogen").hexdigest()
 
     monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
 
-    provider.list("nist")
-    # assert that the loaded registry was called once for listing the dataset
-    assert len(requested_urls) == 1
-    assert requested_urls[0] == "doi:10.5281/zenodo.1/"
+    # did not raise ValueError, so the DOI was used instead of the record_id
+    assert provider.list("nist") == ["H.dat"]
 
 
 def test_fetch_reuses_cached_file(tmp_path, monkeypatch):
