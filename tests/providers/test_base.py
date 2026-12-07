@@ -28,6 +28,42 @@ class StaticProvider(BaseProvider):
         }
 
 
+def test_init_expands_home_in_cache_root():
+    """Test that __init__ expands a  leading ~ in the cache root to user's home directory."""
+    provider = StaticProvider(DatasetRegistry(), "~/cache")
+    assert provider.cache_root == Path.home() / "cache"
+
+
+def test_relative_cache_root_stays_fixed_after_chdir(tmp_path, monkeypatch):
+    """Test that __init__ resolves relative cache root to the working directory at initialization."""
+    monkeypatch.chdir(tmp_path)
+    provider = StaticProvider(DatasetRegistry(), Path("cache"))
+
+    monkeypatch.chdir(tmp_path.parent)
+    assert provider.cache_root == tmp_path / "cache"
+
+
+def test_get_dataset_info_returns(tmp_path):
+    """Test that _get_dataset_info returns the dataset settings and cache directory path."""
+    second_settings = {"provider": "static", "paths": ["b.dat"]}
+    registry = DatasetRegistry(
+        {"first": {"provider": "static", "paths": ["a.dat"]}, "second": second_settings}
+    )
+    provider = StaticProvider(registry, tmp_path)
+
+    assert provider._get_dataset_info("second") == (second_settings, tmp_path / "second")
+
+
+def test_subclass_requires_get_download_links(tmp_path):
+    """Test that a subclass of BaseProvider must implement _get_download_links"""
+
+    class IncompleteProvider(BaseProvider):
+        provider = "incomplete"
+
+    with pytest.raises(TypeError, match="_get_download_links"):
+        IncompleteProvider(DatasetRegistry(), tmp_path)
+
+
 def test_raises_on_unknown_dataset_name(tmp_path):
     """Test that the provider raises a KeyError when an unknown dataset name is requested."""
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["data/a.dat"]}})
