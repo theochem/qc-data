@@ -6,9 +6,12 @@ from __future__ import annotations
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import final
+
+import pooch
 
 from ..registry import DatasetRegistry
-from .kernels import is_valid_path_component
+from .kernels import FileDownloadInfo, is_valid_path_component, list_paths, validate_paths
 
 
 class BaseProvider(ABC):
@@ -36,6 +39,21 @@ class BaseProvider(ABC):
         self.cache_root = Path(os.path.abspath(root_path))
 
     @abstractmethod
+    def _get_download_links(self, dataset: dict) -> dict[str, FileDownloadInfo]:
+        """Resolve the download URLs and checksums for each file in a dataset.
+
+        Parameters
+        ----------
+        dataset : dict
+            Settings of the dataset, from ``registry.datasets[name]``.
+
+        Returns
+        -------
+        dict[str, FileDownloadInfo]
+            Each dataset-relative file path, mapped to its download URL and checksum.
+        """
+
+    @final
     def list(self, name: str, path: str = "", recursive: bool = False) -> list[str]:
         """List paths in a registered dataset.
 
@@ -53,10 +71,18 @@ class BaseProvider(ABC):
         -------
         list[str]
             Sorted paths relative to the dataset root. A file yields a single entry.
-            A path with no matches yields an empty list.
-        """
 
-    @abstractmethod
+        Raises
+        ------
+        FileNotFoundError
+            If ``path`` is not a file or folder of the dataset.
+        """
+        dataset, _ = self._get_dataset_info(name)
+        file_paths = self._get_download_links(dataset).keys()
+        validate_paths(file_paths)
+        return list_paths(file_paths, path, recursive=recursive)
+
+    @final
     def fetch(self, name: str, path: str = "", recursive: bool = True) -> list[Path]:
         """Fetch files into the registered dataset's cache directory.
 
@@ -74,10 +100,38 @@ class BaseProvider(ABC):
         -------
         list[Path]
             Local paths to the fetched files. Fetching one file returns a one-element list.
-        """
 
-    def _dataset(self, name: str) -> tuple[dict, Path]:
-        """Returns the dataset information and cache directory for a registered dataset.
+        Raises
+        ------
+        FileNotFoundError
+            If ``path`` is not a file or folder of the dataset.
+        """
+        dataset_info, cache_dir = self._get_dataset_info(name)
+        # map file names to download URLs and checksums, ignore directories
+        files2urls = self._get_download_links(dataset_info)
+        validate_paths(files2urls)
+
+        file_paths = list_paths(files2urls, path, recursive=recursive)
+        # keep only requested files, skip directories returned by list_paths
+        files2fetch = {file: files2urls[file] for file in file_paths if file in files2urls}
+
+        downloader = pooch.create(
+            path=cache_dir,
+            base_url="",
+            registry={entry: info.checksum for entry, info in files2fetch.items()},
+            urls={entry: info.url for entry, info in files2fetch.items()},
+        )
+        local_paths = []
+        for entry in files2fetch:
+            try:
+                local_paths.append(Path(downloader.fetch(entry)))
+            except KeyError as error:
+                # show dataset name, entry name and original error (so file and key are visible)
+                raise ValueError(f"Could not download {entry!r} from dataset {name!r}.") from error
+        return local_paths
+
+    def _get_dataset_info(self, name: str) -> tuple[dict, Path]:
+        """Retrieve the dataset information and its cache directory
 
         Parameters
         ----------
@@ -87,7 +141,8 @@ class BaseProvider(ABC):
         Returns
         -------
         tuple[dict, Path]
-            A tuple containing the dataset information and its cache directory.
+            A tuple with its first element being the dataset information as a dictionary and its
+            second element being the cache directory path.
         """
         dataset = self.registry.datasets[name]
         if not is_valid_path_component(name):
@@ -95,5 +150,7 @@ class BaseProvider(ABC):
         # check that the dataset's provider matches this provider
         declared = dataset.get("provider")
         if declared != self.provider:
-            raise ValueError(f"Dataset {name!r} has provider {declared!r}, not {self.provider!r}")
+            raise ValueError(
+                f"Dataset {name!r} needs provider {declared!r}, current provider is {self.provider!r}"
+            )
         return dataset, self.cache_root / name
