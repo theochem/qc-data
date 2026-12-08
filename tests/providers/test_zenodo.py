@@ -264,3 +264,40 @@ def test_doi_rejects_non_string_filename(tmp_path, monkeypatch):
     monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
     with pytest.raises(ValueError, match="Invalid dataset path 7"):
         provider.list("nist")
+
+
+@pytest.mark.parametrize("error_type", [KeyError, TypeError])
+def test_list_reports_malformed_doi_metadata(tmp_path, monkeypatch, error_type):
+    """Test that list names the DOI and preserves the error raised by Pooch."""
+    doi = "10.5281/zenodo.1"
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "doi": doi}})
+    provider = ZenodoProvider(registry, tmp_path)
+
+    # mock Pooch's DOI registry loader to raise an error simulating malformed metadata
+    cause = error_type("invalid metadata")
+    monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", Mock(side_effect=cause))
+
+    with pytest.raises(ValueError, match="Could not read file metadata") as error:
+        provider.list("nist")
+    # check that the error message contains the DOI and its cause is the original error
+    assert doi in str(error.value)
+    assert error.value.__cause__ is cause
+    # check that the dataset's cache directory was not created on failure
+    assert not (tmp_path / "nist").exists()
+
+
+def test_list_raises_on_duplicate_filenames(tmp_path, monkeypatch):
+    """Test provider raises ValueError when a Zenodo record contains duplicate filenames."""
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 1}})
+    provider = ZenodoProvider(registry, tmp_path)
+    entry = {
+        "key": "H.dat",
+        "checksum": "md5:" + md5(b"hydrogen").hexdigest(),
+        "links": {"content": "https://example.invalid/H.dat"},
+    }
+    response = Mock()
+    response.json.return_value = {"entries": [entry, entry]}
+    monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+    with pytest.raises(ValueError, match="Duplicate file 'H.dat'"):
+        provider.list("nist")
