@@ -222,3 +222,45 @@ def test_fetch_rejects_corrupt_file_and_retry_caches_valid_file(tmp_path, monkey
     # check that the correct file was cached and returned
     assert fetched_files == [cached_file]
     assert cached_file.read_bytes() == b"hello"
+
+
+def test_fetch_downloads_files_from_doi_record(tmp_path, monkeypatch):
+    """Test that fetch matches files from a DOI record with their expected contents."""
+    doi = "10.5281/zenodo.1"
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "doi": doi}})
+    provider = ZenodoProvider(registry, tmp_path)
+    contents = {"H.dat": b"hydrogen", "O.dat": b"oxygen"}
+
+    # patch Pooch's DOI registry loader to add the files with their checksums to the registry
+    def load_registry_from_doi(record):
+        for filename, data in contents.items():
+            record.registry[filename] = "md5:" + md5(data).hexdigest()
+
+    # patch Pooch's DOI downloader to write the file's contents to output_file
+    def download(downloader, url, output_file, pooch):
+        filename = url.removeprefix(f"doi:{doi}/")
+        Path(output_file).write_bytes(contents[filename])
+
+    monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
+    monkeypatch.setattr(pooch.DOIDownloader, "__call__", download)
+
+    fetched_files = provider.fetch("nist")
+    hydrogen = tmp_path / "nist" / "H.dat"
+    oxygen = tmp_path / "nist" / "O.dat"
+    assert fetched_files == [hydrogen, oxygen]
+    assert hydrogen.read_bytes() == b"hydrogen"
+    assert oxygen.read_bytes() == b"oxygen"
+
+
+def test_doi_rejects_non_string_filename(tmp_path, monkeypatch):
+    """Test that list raises ValueError when a DOI record contains an integer filename."""
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "doi": "10.5281/zenodo.1"}})
+    provider = ZenodoProvider(registry, tmp_path)
+
+    # monkeypatch Pooch's DOI registry loader to add a file whose name is the integer 7
+    def load_registry_from_doi(record):
+        record.registry[7] = "md5:" + "0" * 32
+
+    monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
+    with pytest.raises(ValueError, match="Invalid dataset path 7"):
+        provider.list("nist")
