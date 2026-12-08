@@ -3,7 +3,7 @@
 import json
 from hashlib import md5, sha256
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pooch
 import pytest
@@ -122,8 +122,8 @@ def test_fetch_reuses_cached_file(tmp_path, monkeypatch):
     cached_file.write_bytes(b"hydrogen")
 
     # monkeypatch Pooch's DOI registry loader to add H.dat to the registry with its checksum
-    def load_registry_from_doi(downloader):
-        downloader.registry["H.dat"] = sha256(b"hydrogen").hexdigest()
+    def load_registry_from_doi(record):
+        record.registry["H.dat"] = sha256(b"hydrogen").hexdigest()
 
     monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
     # monkeypatch Pooch's HTTPDownloader to raise error if called (indicates local cache not used)
@@ -133,44 +133,26 @@ def test_fetch_reuses_cached_file(tmp_path, monkeypatch):
     assert provider.fetch("nist", path="H.dat") == [cached_file]
 
 
-def test_fetch_directory_recursion(tmp_path, monkeypatch):
-    """Test a recursive directory fetch behaviour with a mocked Pooch registry and downloader."""
-    # fake zenodo dataset
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "doi": "10.5281/zenodo.2"}})
+def test_list_requests_files_for_record_id(tmp_path, monkeypatch):
+    """Test that list requests the record's files and returns the filename from the response."""
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": "23916360"}})
     provider = ZenodoProvider(registry, tmp_path)
 
-    # Expected cache paths for the direct, nested, and unrelated files
-    cache_dir = tmp_path / "nist"
-    file1 = cache_dir / "data" / "a.dat"
-    file2 = cache_dir / "data" / "sub" / "b.dat"
-    file3 = cache_dir / "other" / "c.dat"
+    record_file_entry = {
+        "key": "H data.dat",
+        "checksum": "md5:" + md5(b"hello").hexdigest(),
+        "links": {"content": "https://example.invalid/download/asset-42"},
+    }
+    response = Mock()
+    response.json.return_value = {"entries": [record_file_entry]}
+    get = Mock(return_value=response)
+    monkeypatch.setattr(requests, "get", get)
 
-    def load_record(record):
-        """Mock Pooch's DOI registry loader to add a fake Zenodo record to the registry."""
-        for name in ("data/a.dat", "data/sub/b.dat", "other/c.dat"):
-            record.registry[name] = sha256(name.encode()).hexdigest()
-            record.urls[name] = f"https://example.invalid/{name}"
-
-    # monkeypatch Pooch's DOI registry loader to add mocked zenodo record to the registry
-    monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_record)
-
-    def download(downloader, url, output_file, pooch):
-        """Mock Pooch's HTTPDownloader to write file name into file instead of downloading it."""
-        name = url.removeprefix("https://example.invalid/")
-        Path(output_file).write_bytes(name.encode())
-
-    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
-
-    # non-recursive fetch of "data" fetches only the direct file
-    assert provider.fetch("nist", path="data", recursive=False) == [file1]
-    assert file1.read_bytes() == b"data/a.dat"
-    assert not file2.exists()
-
-    # recursive fetch of "data" fetches all files beneath it
-    assert provider.fetch("nist", path="data") == [file1, file2]
-    assert file2.read_bytes() == b"data/sub/b.dat"
-    # unrelated file outside "data" is not fetched
-    assert not file3.exists()
+    files = provider.list("nist")
+    # check that ZenodoProvider constructed the correct URL for getting the record's files
+    get.assert_called_once_with("https://zenodo.org/api/records/23916360/files", timeout=ANY)
+    # check that list returns the filename from the Zenodo response
+    assert files == ["H data.dat"]
 
 
 @pytest.mark.parametrize("record_id", [23916360, "23916360"], ids=["integer", "string"])
