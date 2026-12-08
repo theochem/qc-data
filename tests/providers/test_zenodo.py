@@ -1,6 +1,5 @@
 """Test listing and fetching registered datasets with ZenodoProvider."""
 
-import json
 from hashlib import md5, sha256
 from pathlib import Path
 from unittest.mock import ANY, Mock
@@ -155,66 +154,71 @@ def test_list_requests_files_for_record_id(tmp_path, monkeypatch):
     assert files == ["H data.dat"]
 
 
-@pytest.mark.parametrize("record_id", [23916360, "23916360"], ids=["integer", "string"])
-def test_record_id_list_and_fetch(tmp_path, monkeypatch, record_id):
-    """Test that a record_id uses the record's file link and checksum without resolving a DOI."""
-    # fake zenodo dataset given by record_id instead of DOI
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": record_id}})
+def test_fetch_uses_download_url_from_record_metadata(tmp_path, monkeypatch):
+    """Test that fetch downloads files from the record's metadata."""
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 23916360}})
     provider = ZenodoProvider(registry, tmp_path)
 
-    # fake Zenodo files metadata with one file, its download link and its md5 checksum
-    files_url = "https://zenodo.org/api/records/23916360/files"
-    content_url = f"{files_url}/H%20data.dat/content"
-    metadata = {
-        "entries": [
-            {
-                "key": "H data.dat",
-                "checksum": "md5:" + md5(b"hello").hexdigest(),
-                "links": {"content": content_url},
-            }
-        ]
+    # mock the Zenodo record's response to list a single file with its checksum and content URL
+    content_url = "https://example.invalid/download/asset-42"
+    record_file_entry = {
+        "key": "H data.dat",
+        "checksum": "md5:" + md5(b"hello").hexdigest(),
+        "links": {"content": content_url},
     }
+    response = Mock()
+    response.json.return_value = {"entries": [record_file_entry]}
+    monkeypatch.setattr(requests, "get", Mock(return_value=response))
 
-    # monkeypatch requests.get to save the requested URL and return the fake metadata
-    requested_url = [None]
+    downloaded_urls = []
 
-    def get(url, timeout):
-        """Mock requests.get to return the fake metadata instead of contacting Zenodo."""
-        requested_url[0] = url
-        # create a fake response object with the metadata as JSON
-        response = requests.Response()
-        # set status to 200 OK and set the content to the JSON-encoded metadata
-        response.status_code = 200
-        response._content = json.dumps(metadata).encode()
-        return response
-
-    monkeypatch.setattr(requests, "get", get)
-
-    # list the dataset and assert that the record's files URL was requested
-    assert provider.list("nist") == ["H data.dat"]
-    assert requested_url[0] == files_url
-
-    # monkeypatch Pooch's HTTPDownloader to save the downloaded URL and write payload to the file
-    downloaded_url = [None]
-    # wrong payload to simulate a corrupted download
-    payload = b"corrupt"
-
+    # mock the HTTPDownloader to record the URL and write mock bytes to output_file
     def download(downloader, url, output_file, pooch):
-        """Mock Pooch's HTTPDownloader to write payload instead of downloading."""
-        downloaded_url[0] = url
-        Path(output_file).write_bytes(payload)
+        downloaded_urls.append(url)
+        Path(output_file).write_bytes(b"hello")
 
     monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
 
-    # fetch wrong content and assert that the checksum check fails
+    cached_file = tmp_path / "nist" / "H data.dat"
+    fetched_files = provider.fetch("nist", "H data.dat")
+    assert downloaded_urls == [content_url]
+    assert fetched_files == [cached_file]
+    assert cached_file.read_bytes() == b"hello"
+
+
+def test_fetch_rejects_corrupt_file_and_retry_caches_valid_file(tmp_path, monkeypatch):
+    """Test that fetch rejects corrupt bytes and a second fetch can cache the correct bytes."""
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 23916360}})
+    provider = ZenodoProvider(registry, tmp_path)
+
+    # mock metadata for single file with checksum for b"hello" content
+    record_file_entry = {
+        "key": "H data.dat",
+        "checksum": "md5:" + md5(b"hello").hexdigest(),
+        "links": {"content": "https://example.invalid/download/asset-42"},
+    }
+    response = Mock()
+    response.json.return_value = {"entries": [record_file_entry]}
+    # patch requests.get to return the record's metadata with the file's checksum and content URL
+    monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+    # mock the HTTPDownloader to write the bytes in downloaded_bytes to output_file
+    def download(downloader, url, output_file, pooch):
+        Path(output_file).write_bytes(downloaded_bytes)
+
+    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
+    cached_file = tmp_path / "nist" / "H data.dat"
+
+    # downloaded_bytes has wrong content and checksum mocking a corrupt download
+    downloaded_bytes = b"corrupt"
+    # check that corrupt download raises ValueError and does not cache the file
     with pytest.raises(ValueError, match="hash"):
         provider.fetch("nist", "H data.dat")
+    assert not cached_file.exists()
 
-    # fetch with the correct payload
-    payload = b"hello"
-    cached_file = tmp_path / "nist" / "H data.dat"
-    # file is fetched and cached, and the correct content is returned
-    assert provider.fetch("nist", "H data.dat") == [cached_file]
+    # downloaded_bytes has correct content and checksum, mocking a successful download
+    downloaded_bytes = b"hello"
+    fetched_files = provider.fetch("nist", "H data.dat")
+    # check that the correct file was cached and returned
+    assert fetched_files == [cached_file]
     assert cached_file.read_bytes() == b"hello"
-    # assert that the file was downloaded from the record's file link
-    assert downloaded_url[0] == content_url
