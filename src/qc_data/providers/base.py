@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import os
+import stat
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import final
 
 import pooch
+from pooch.hashes import hash_matches
 
 from ..registry import DatasetRegistry
 from .kernels import FileDownloadInfo, is_valid_path_component, list_paths, validate_paths
@@ -184,12 +186,60 @@ class BaseProvider(ABC):
         write_manifest(manifest, db_identity, remote_files2urls)
         return cache_dir, remote_files2urls, listed_paths
 
-    @staticmethod  # noqa: B027
+    @staticmethod
     def _clean_cache(
         cache_dir: Path,
         old_files: dict[str, FileDownloadInfo],
         new_files: dict[str, FileDownloadInfo],
-    ) -> None: ...
+    ) -> None:
+        """Remove obsolete files at paths listed in the previous manifest, then prune empty folders.
+
+        Parameters
+        ----------
+        cache_dir : Path
+            Dataset cache directory containing the files to inspect.
+        old_files : dict[str, FileDownloadInfo]
+            Mapping of file paths to download information, as read from the previous manifest.
+        new_files : dict[str, FileDownloadInfo]
+            Mapping of file paths to download information, as returned by the provider.
+        """
+        metadata_dir = cache_dir / MANIFEST_PATH.parent
+        folders_to_inspect = [cache_dir]
+        folders_to_check_for_removal = []
+        while folders_to_inspect:
+            folder = folders_to_inspect.pop()
+            for path in folder.iterdir():
+                # skip the metadata folder so it is not inspected or removed, even if empty
+                if path == metadata_dir:
+                    continue
+                # value storing type (file, folder, symlink) and permissions of the path
+                file_mode_bits = path.lstat().st_mode
+                if stat.S_ISDIR(file_mode_bits):
+                    folders_to_inspect.append(path)
+                    folders_to_check_for_removal.append(path)
+                # check for regular files only, skip symlinks and other special files
+                elif stat.S_ISREG(file_mode_bits):
+                    filename = path.relative_to(cache_dir).as_posix()
+                    legacy_file_data = old_files.get(filename)
+                    new_file_data = new_files.get(filename)
+                    if legacy_file_data is None:
+                        continue
+
+                    old_checksum = legacy_file_data.checksum
+                    if new_file_data is not None:
+                        new_checksum = new_file_data.checksum
+                        if old_checksum.lower() == new_checksum.lower():
+                            continue
+                        # a change from MD5 to SHA-256 can give the same file a different checksum
+                        if hash_matches(path, new_checksum):
+                            continue
+                    # remove the cached file
+                    path.unlink()
+
+        # removing children first lets us remove their newly empty parents
+        for folder in reversed(folders_to_check_for_removal):
+            if not any(folder.iterdir()):
+                folder.rmdir()
 
     def _get_dataset_info(self, name: str) -> tuple[dict, Path]:
         """Retrieve the dataset information and its cache directory
