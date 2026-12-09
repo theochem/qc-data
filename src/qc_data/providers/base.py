@@ -12,12 +12,19 @@ import pooch
 
 from ..registry import DatasetRegistry
 from .kernels import FileDownloadInfo, is_valid_path_component, list_paths, validate_paths
+from .manifest import MANIFEST_PATH, dataset_identity, read_manifest, write_manifest
 
 
 class BaseProvider(ABC):
-    """Manage registered datasets under ``<cache_root>/<dataset name>/``."""
+    """Manage registered datasets under ``<cache_root>/<dataset name>/``.
+
+    Each subclass should set ``provider`` to the corresponding provider string,
+    ``required_settings`` to the registry keys required for that provider datasets, and implement
+    :meth:`_get_download_links`.
+    """
 
     provider: str
+    required_settings: tuple[str, ...] = ()
 
     def __init__(self, registry: DatasetRegistry, cache_root: str | Path):
         """Initialize the provider with a dataset registry and a local cache root.
@@ -55,32 +62,50 @@ class BaseProvider(ABC):
 
     @final
     def list(self, name: str, path: str = "", recursive: bool = False) -> list[str]:
-        """List paths in a registered dataset.
+        """List the files and folders in a dataset, without downloading any data file.
 
         Parameters
         ----------
         name : str
-            Dataset name in the provider's registry.
+            Name of the dataset in the registry.
         path : str, optional
-            File or directory relative to the dataset root. The default, ``""``, selects the root.
+            File or folder in the dataset to list. Defaults to the whole dataset.
         recursive : bool, optional
-            If True, list all files beneath the specified path, otherwise list only immediate
-            children. Defaults to False.
+            If False (the default), list the files and folders directly in ``path``. If True,
+            list every file below ``path``, and no folders.
 
         Returns
         -------
         list[str]
-            Sorted paths relative to the dataset root. A file yields a single entry.
+            Sorted paths relative to the dataset. If ``path`` is a file, only that path.
 
         Raises
         ------
+        KeyError
+            If the registry has no dataset called ``name``.
         FileNotFoundError
-            If ``path`` is not a file or folder of the dataset.
+            If ``path`` is not a file or folder in the dataset. The cache is unchanged.
+        ValueError
+            If the registered name is invalid, the dataset has another ``provider`` or lacks a
+            setting that this one needs, or the source lists an invalid path, URL or checksum.
+        OSError
+            If the manifest can't be read or written, for example because of its permissions.
         """
-        dataset, _ = self._get_dataset_info(name)
-        file_paths = self._get_download_links(dataset).keys()
-        validate_paths(file_paths)
-        return list_paths(file_paths, path, recursive=recursive)
+        dataset_info, cache_dir = self._get_dataset_info(name)
+        db_identity = self._dataset_identity(name, dataset_info)
+        # if cached manifest matches current dataset identity, use it to list (no download).
+        manifest = cache_dir / MANIFEST_PATH
+        cached_db_identity, cached_files2urls = read_manifest(manifest)
+        if db_identity == cached_db_identity:
+            return list_paths(cached_files2urls, path, recursive=recursive)
+
+        remote_files2urls = self._get_download_links(dataset_info)
+        validate_paths(remote_files2urls)
+        listed_paths = list_paths(remote_files2urls, path, recursive=recursive)
+        # listing different dataset version only updates cached manifest if missing or identical
+        if cached_db_identity is None or remote_files2urls == cached_files2urls:
+            write_manifest(manifest, db_identity, remote_files2urls)
+        return listed_paths
 
     @final
     def fetch(self, name: str, path: str = "", recursive: bool = True) -> list[Path]:
@@ -153,4 +178,26 @@ class BaseProvider(ABC):
             raise ValueError(
                 f"Dataset {name!r} needs provider {declared!r}, current provider is {self.provider!r}"
             )
-        return dataset, self.cache_root / name
+        cache_dir = self.cache_root / name
+        manifest = cache_dir / MANIFEST_PATH
+        for location in (manifest.parent, manifest):
+            if location.is_symlink():
+                raise OSError(f"Cache metadata path is a symlink: {location}")
+        return dataset, cache_dir
+
+    def _dataset_identity(self, name: str, dataset: dict) -> str:
+        """Check required settings and identify the version this provider would fetch."""
+        provider_class = type(self)
+        for key in self.required_settings:
+            if key not in dataset:
+                raise ValueError(
+                    f"Dataset {name!r} has no setting {key!r}, which {provider_class.__name__} needs"
+                )
+        return dataset_identity(
+            f"{provider_class.__module__}.{provider_class.__qualname__}",
+            self._identity_settings(dataset),
+        )
+
+    def _identity_settings(self, dataset: dict) -> dict:
+        """Return the settings that determine the file list for this provider."""
+        return {key: dataset[key] for key in self.required_settings}
