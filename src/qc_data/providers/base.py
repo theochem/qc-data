@@ -64,6 +64,9 @@ class BaseProvider(ABC):
     def list(self, name: str, path: str = "", recursive: bool = False) -> list[str]:
         """List the files and folders in a dataset, without downloading any data file.
 
+        Listing files from a new version of dataset will clean cached files and update the cached
+        manifest. If only the dataset identity changes, cache cleanup is skipped.
+
         Parameters
         ----------
         name : str
@@ -89,27 +92,17 @@ class BaseProvider(ABC):
             If the registered name is invalid, the dataset has another ``provider`` or lacks a
             setting that this one needs, or the source lists an invalid path, URL or checksum.
         OSError
-            If the manifest can't be read or written, for example because of its permissions.
+            If the manifest can't be read or written, or the old cache can't be cleaned.
         """
-        dataset_info, cache_dir = self._get_dataset_info(name)
-        db_identity = self._dataset_identity(name, dataset_info)
-        # if cached manifest matches current dataset identity, use it to list (no download).
-        manifest = cache_dir / MANIFEST_PATH
-        cached_db_identity, cached_files2urls = read_manifest(manifest)
-        if db_identity == cached_db_identity:
-            return list_paths(cached_files2urls, path, recursive=recursive)
-
-        remote_files2urls = self._get_download_links(dataset_info)
-        validate_paths(remote_files2urls)
-        listed_paths = list_paths(remote_files2urls, path, recursive=recursive)
-        # listing different dataset version only updates cached manifest if missing or identical
-        if cached_db_identity is None or remote_files2urls == cached_files2urls:
-            write_manifest(manifest, db_identity, remote_files2urls)
+        _, _, listed_paths = self._sync_cache_and_list_paths(name, path, recursive)
         return listed_paths
 
     @final
     def fetch(self, name: str, path: str = "", recursive: bool = True) -> list[Path]:
         """Fetch files into the registered dataset's cache directory.
+
+        Fetching files from a new version of dataset will clean cached files and update the cached
+        manifest. If only the dataset identity changes, cache cleanup is skipped.
 
         Parameters
         ----------
@@ -131,12 +124,7 @@ class BaseProvider(ABC):
         FileNotFoundError
             If ``path`` is not a file or folder of the dataset.
         """
-        dataset_info, cache_dir = self._get_dataset_info(name)
-        # map file names to download URLs and checksums, ignore directories
-        files2urls = self._get_download_links(dataset_info)
-        validate_paths(files2urls)
-
-        file_paths = list_paths(files2urls, path, recursive=recursive)
+        cache_dir, files2urls, file_paths = self._sync_cache_and_list_paths(name, path, recursive)
         # keep only requested files, skip directories returned by list_paths
         files2fetch = {file: files2urls[file] for file in file_paths if file in files2urls}
 
@@ -154,6 +142,54 @@ class BaseProvider(ABC):
                 # show dataset name, entry name and original error (so file and key are visible)
                 raise ValueError(f"Could not download {entry!r} from dataset {name!r}.") from error
         return local_paths
+
+    def _sync_cache_and_list_paths(
+        self, name: str, path: str, recursive: bool
+    ) -> tuple[Path, dict[str, FileDownloadInfo], list[str]]:
+        """Return the cache directory, download information, and paths for the requested listing.
+
+        Parameters
+        ----------
+        name : str
+            Dataset name in the provider's registry.
+        path : str
+            File or folder in the dataset to list.
+        recursive : bool
+            If False, list the files and folders directly in ``path``. If True, list every file
+            below ``path``, and no folders.
+
+        Returns
+        -------
+        tuple[Path, dict[str, FileDownloadInfo], list[str]]
+            The cache directory, download information for each file, and the sorted paths relative
+            to the dataset. If ``path`` is a file, only that path.
+        """
+        dataset_info, cache_dir = self._get_dataset_info(name)
+        db_identity = self._dataset_identity(name, dataset_info)
+        # if cached manifest matches current dataset identity, use it to list
+        manifest = cache_dir / MANIFEST_PATH
+        cached_db_identity, cached_files2urls = read_manifest(manifest)
+
+        if db_identity == cached_db_identity:
+            listed_paths = list_paths(cached_files2urls, path, recursive=recursive)
+            return cache_dir, cached_files2urls, listed_paths
+
+        remote_files2urls = self._get_download_links(dataset_info)
+        validate_paths(remote_files2urls)
+        listed_paths = list_paths(remote_files2urls, path, recursive=recursive)
+        # if identity is not None and the file lists differ, clean the cache of obsolete downloads
+        if cached_db_identity is not None and remote_files2urls != cached_files2urls:
+            self._clean_cache(cache_dir, cached_files2urls, remote_files2urls)
+
+        write_manifest(manifest, db_identity, remote_files2urls)
+        return cache_dir, remote_files2urls, listed_paths
+
+    @staticmethod  # noqa: B027
+    def _clean_cache(
+        cache_dir: Path,
+        old_files: dict[str, FileDownloadInfo],
+        new_files: dict[str, FileDownloadInfo],
+    ) -> None: ...
 
     def _get_dataset_info(self, name: str) -> tuple[dict, Path]:
         """Retrieve the dataset information and its cache directory
