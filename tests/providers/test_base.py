@@ -216,18 +216,21 @@ def test_list_fetch_rejects_dataset_name_with_slash(tmp_path, monkeypatch):
 
 
 def test_cached_dataset_requires_new_setting(tmp_path, monkeypatch):
-    """Test that list and fetch reject a cached dataset missing a required setting."""
+    """List and fetch validate settings before reading cached or remote metadata."""
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
     provider = StaticProvider(registry, tmp_path)
+    # list should succeed with valid settingsand create the cache directory and manifest
     provider.list("sample")
 
-    # patch the provider to require a new setting that is not present in the registry
-    monkeypatch.setattr(provider, "required_settings", ("paths", "ref"))
-    monkeypatch.setitem(provider.setting_types, "ref", str)
-    # patch _get_download_links to raise an error used as marker if it is called
-    get_links = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
-    monkeypatch.setattr(provider, "_get_download_links", get_links)
-    # list and fetch must reject the missing required setting before calling _get_download_links.
+    # add required setting "ref" to the provider not present in the registry
+    provider.required_settings = ("paths", "ref")
+    provider.setting_types = {"paths": list, "ref": str}
+    # patch read_manifest and _get_download_links to raise an error if either is called
+    unexpected_lookup = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
+    monkeypatch.setattr("qc_data.providers.base.read_manifest", unexpected_lookup)
+    monkeypatch.setattr(provider, "_get_download_links", unexpected_lookup)
+
+    # list and fetch must reject the missing required setting before either metadata lookup.
     for method in (provider.list, provider.fetch):
         with pytest.raises(ValueError, match="requires 'ref' for provider 'static'"):
             method("sample")
@@ -261,6 +264,43 @@ def test_dataset_identity_uses_register_settings_order_for_alternatives(tmp_path
 
     assert provider._dataset_identity("sample", tag_first) == expected
     assert provider._dataset_identity("sample", branch_first) == expected
+
+
+def test_init_cache_root_with_symlink_and_parent(tmp_path, monkeypatch):
+    """Test that __init__ makes the cache root absolute while keeping the symlink name."""
+    target = tmp_path / "archive" / "v1"
+    target.mkdir(parents=True)
+    alias = tmp_path / "active"
+    alias.symlink_to(target, target_is_directory=True)
+    # change cwd to tmp_path so that the relative cache root is resolved to tmp_path
+    monkeypatch.chdir(tmp_path)
+
+    registry = DatasetRegistry()
+    # check that the cache root is resolved to the symlink path, not its target
+    assert StaticProvider(registry, "active").cache_root == alias
+    assert StaticProvider(registry, "active/../root").cache_root == tmp_path / "root"
+
+
+def test_fetch_downloads_only_requested_and_missing_files(tmp_path, monkeypatch):
+    """Test that fetch skips downloads for files in cache"""
+    settings = {"provider": "static", "paths": ["a.dat", "b.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    downloaded = []
+
+    # patch pooch.HTTPDownloader to write file and record filename to downloaded list
+    def download(downloader, url, output_file, pooch):
+        filename = url.removeprefix("https://mock_data.com/")
+        downloaded.append(filename)
+        Path(output_file).write_bytes(filename.encode())
+
+    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
+    cache_dir = tmp_path / "sample"
+    assert provider.fetch("sample", "a.dat") == [cache_dir / "a.dat"]
+    assert downloaded == ["a.dat"]
+
+    assert provider.fetch("sample") == [cache_dir / "a.dat", cache_dir / "b.dat"]
+    # downloaded just added "b.dat" because "a.dat" was already in cache
+    assert downloaded == ["a.dat", "b.dat"]
 
 
 def test_fetch_rejects_bad_checksum_and_allows_retry(tmp_path, monkeypatch):
