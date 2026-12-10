@@ -261,3 +261,27 @@ def test_dataset_identity_uses_register_settings_order_for_alternatives(tmp_path
 
     assert provider._dataset_identity("sample", tag_first) == expected
     assert provider._dataset_identity("sample", branch_first) == expected
+
+
+def test_fetch_rejects_bad_checksum_and_allows_retry(tmp_path, monkeypatch):
+    """A failed checksum leaves the path available for a retry with the correct bytes."""
+    settings = {"provider": "static", "paths": ["a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    cached_file = tmp_path / "sample" / "a.dat"
+    content = b"corrupt"
+
+    # Return corrupt bytes on the first fetch and valid bytes on the retry.
+    def download(downloader, url, output_file, pooch):
+        Path(output_file).write_bytes(content)
+
+    # patch pooch.HTTPDownloader to write the file's contents to output_file
+    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
+
+    # fetch should fail with a checksum mismatch and remove the cached file
+    with pytest.raises(ValueError, match="does not match"):
+        provider.fetch("sample", "a.dat")
+    assert not cached_file.exists()
+    # retry with the correct bytes and checksum should succeed
+    content = b"a.dat"
+    assert provider.fetch("sample", "a.dat") == [cached_file]
+    assert cached_file.read_bytes() == content

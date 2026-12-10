@@ -190,44 +190,6 @@ def test_fetch_uses_download_url_from_record_metadata(tmp_path, monkeypatch):
     assert cached_file.read_bytes() == b"hello"
 
 
-def test_fetch_rejects_corrupt_file_and_retry_caches_valid_file(tmp_path, monkeypatch):
-    """Test that fetch rejects corrupt bytes and a second fetch can cache the correct bytes."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 23916360}})
-    provider = ZenodoProvider(registry, tmp_path)
-
-    # mock metadata for single file with checksum for b"hello" content
-    record_file_entry = {
-        "key": "H data.dat",
-        "checksum": "md5:" + md5(b"hello").hexdigest(),
-        "links": {"content": "https://example.invalid/download/asset-42"},
-    }
-    response = Mock()
-    response.json.return_value = {"entries": [record_file_entry]}
-    # patch requests.get to return the record's metadata with the file's checksum and content URL
-    monkeypatch.setattr(requests, "get", Mock(return_value=response))
-
-    # mock the HTTPDownloader to write the bytes in downloaded_bytes to output_file
-    def download(downloader, url, output_file, pooch):
-        Path(output_file).write_bytes(downloaded_bytes)
-
-    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
-    cached_file = tmp_path / "nist" / "H data.dat"
-
-    # downloaded_bytes has wrong content and checksum mocking a corrupt download
-    downloaded_bytes = b"corrupt"
-    # check that corrupt download raises ValueError and does not cache the file
-    with pytest.raises(ValueError, match="hash"):
-        provider.fetch("nist", "H data.dat")
-    assert not cached_file.exists()
-
-    # downloaded_bytes has correct content and checksum, mocking a successful download
-    downloaded_bytes = b"hello"
-    fetched_files = provider.fetch("nist", "H data.dat")
-    # check that the correct file was cached and returned
-    assert fetched_files == [cached_file]
-    assert cached_file.read_bytes() == b"hello"
-
-
 def test_fetch_downloads_files_from_doi_record(tmp_path, monkeypatch):
     """Test that fetch matches files from a DOI record with their expected contents."""
     doi = "10.5281/zenodo.1"
