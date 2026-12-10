@@ -10,7 +10,12 @@ import pytest
 
 from qc_data.providers.base import BaseProvider
 from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.manifest import MANIFEST_PATH, dataset_identity
+from qc_data.providers.manifest import (
+    MANIFEST_PATH,
+    dataset_identity,
+    read_manifest,
+    write_manifest,
+)
 from qc_data.registry import DatasetRegistry
 
 
@@ -304,7 +309,7 @@ def test_fetch_downloads_only_requested_and_missing_files(tmp_path, monkeypatch)
 
 
 def test_fetch_rejects_bad_checksum_and_allows_retry(tmp_path, monkeypatch):
-    """A failed checksum leaves the path available for a retry with the correct bytes."""
+    """Test that failed checksum leaves the path available for a retry with the correct bytes."""
     settings = {"provider": "static", "paths": ["a.dat"]}
     provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
     cached_file = tmp_path / "sample" / "a.dat"
@@ -325,3 +330,61 @@ def test_fetch_rejects_bad_checksum_and_allows_retry(tmp_path, monkeypatch):
     content = b"a.dat"
     assert provider.fetch("sample", "a.dat") == [cached_file]
     assert cached_file.read_bytes() == content
+
+
+def test_sync_reuses_matching_manifest_without_remote_lookup(tmp_path, monkeypatch):
+    """Test that a matching identity manifest is reused without a remote metadata lookup."""
+    settings = {"provider": "static", "paths": ["a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    cache_dir = tmp_path / "sample"
+    identity = provider._dataset_identity("sample", settings)
+    cached_files = {
+        "a.dat": FileDownloadInfo(url="https://example.invalid/a.dat", checksum="md5:" + "a" * 32)
+    }
+    write_manifest(cache_dir / MANIFEST_PATH, identity, cached_files)
+
+    # patch _get_download_links to raise an error if called
+    get_links = Mock(side_effect=AssertionError("Unexpected remote metadata lookup"))
+    monkeypatch.setattr(provider, "_get_download_links", get_links)
+    result = provider._sync_cache_and_list_paths("sample", path="", recursive=False)
+
+    assert result == (cache_dir, cached_files, ["a.dat"])
+
+
+def test_sync_updates_identity_without_cleaning_identical_files(tmp_path, monkeypatch):
+    """Test that changing only the dataset identity updates the manifest and skips cache cleanup."""
+    settings = {"provider": "static", "paths": ["a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    manifest = tmp_path / "sample" / MANIFEST_PATH
+    files = provider._get_download_links(settings)
+    # write manifest with different identity and same download info
+    write_manifest(manifest, "0" * 64, files)
+    clean_cache = Mock()
+    monkeypatch.setattr(provider, "_clean_cache", clean_cache)
+
+    provider._sync_cache_and_list_paths("sample", path="", recursive=False)
+
+    # download info is unchanged so _clean_cache should not be called
+    clean_cache.assert_not_called()
+    # the manifest should be updated to the new identity
+    assert read_manifest(manifest) == (provider._dataset_identity("sample", settings), files)
+
+
+def test_sync_detects_changed_checksum_outside_requested_path(tmp_path, monkeypatch):
+    """A partial lookup sends the full file maps to cleanup and saves the new manifest."""
+    settings = {"provider": "static", "paths": ["a.dat", "b.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    cache_dir = tmp_path / "sample"
+    manifest = cache_dir / MANIFEST_PATH
+    new_files = provider._get_download_links(settings)
+    old_files = new_files.copy()
+    old_files["b.dat"] = FileDownloadInfo(url=new_files["b.dat"].url, checksum="sha256:" + "0" * 64)
+    write_manifest(manifest, "0" * 64, old_files)
+    clean_cache = Mock()
+    monkeypatch.setattr(provider, "_clean_cache", clean_cache)
+
+    _, _, listed_paths = provider._sync_cache_and_list_paths("sample", "a.dat", recursive=False)
+
+    assert listed_paths == ["a.dat"]
+    clean_cache.assert_called_once_with(cache_dir, old_files, new_files)
+    assert read_manifest(manifest) == (provider._dataset_identity("sample", settings), new_files)
