@@ -10,6 +10,7 @@ import pytest
 
 from qc_data.providers.base import BaseProvider
 from qc_data.providers.kernels import FileDownloadInfo
+from qc_data.providers.manifest import MANIFEST_PATH
 from qc_data.registry import DatasetRegistry
 
 
@@ -168,8 +169,10 @@ def test_fetch_directory_recursion(tmp_path, monkeypatch):
 
 def test_fetch_preserves_downloader_key_error(tmp_path, monkeypatch):
     """Test that a KeyError from the downloader is preserved and wrapped in a ValueError."""
-    registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["data/a.dat"]}})
-    provider = StaticProvider(registry, tmp_path)
+    provider = StaticProvider(DatasetRegistry(), tmp_path)
+    files = provider._get_download_links({"paths": ["data/a.dat"]})
+    sync = Mock(return_value=(tmp_path / "sample", files, ["data/a.dat"]))
+    monkeypatch.setattr(provider, "_sync_cache_and_list_paths", sync)
     # patch pooch.Pooch.fetch to raise a KeyError, simulating a repository reply missing a field
     cause = KeyError("patched KeyError for testing")
     monkeypatch.setattr(pooch.Pooch, "fetch", Mock(side_effect=cause))
@@ -181,3 +184,52 @@ def test_fetch_preserves_downloader_key_error(tmp_path, monkeypatch):
     assert "'data/a.dat'" in str(error.value)
     assert "'sample'" in str(error.value)
     assert error.value.__cause__ is cause
+
+
+def test_list_fetch_rejects_dataset_name_with_slash(tmp_path, monkeypatch):
+    """Test that a provider rejects a dataset name that is an alias of an already cached dataset."""
+    settings = {"provider": "static", "paths": ["a.dat"]}
+    registry = DatasetRegistry({"sample": settings})
+    provider = StaticProvider(registry, tmp_path)
+    provider.list("sample")
+    manifest = tmp_path / "sample" / MANIFEST_PATH
+    original_manifest_bytes = manifest.read_bytes()
+
+    registry.datasets["./sample"] = settings
+    get_links = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
+    monkeypatch.setattr(provider, "_get_download_links", get_links)
+    for method in (provider.list, provider.fetch):
+        with pytest.raises(ValueError, match=re.escape("Invalid dataset name './sample'")):
+            method("./sample")
+    assert manifest.read_bytes() == original_manifest_bytes
+
+
+def test_cached_dataset_requires_new_setting(tmp_path, monkeypatch):
+    """Test that list and fetch reject a cached dataset missing a required setting."""
+    registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
+    provider = StaticProvider(registry, tmp_path)
+    provider.list("sample")
+
+    # patch the provider to require a new setting that is not present in the registry
+    monkeypatch.setattr(provider, "required_settings", ("paths", "ref"))
+    monkeypatch.setitem(provider.setting_types, "ref", str)
+    # patch _get_download_links to raise an error used as marker if it is called
+    get_links = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
+    monkeypatch.setattr(provider, "_get_download_links", get_links)
+    # list and fetch must reject the missing required setting before calling _get_download_links.
+    for method in (provider.list, provider.fetch):
+        with pytest.raises(ValueError, match="requires 'ref' for provider 'static'"):
+            method("sample")
+
+
+def test_dataset_identity_reports_setting_conversion_error(tmp_path):
+    """Test that dataset identity reports setting conversion error"""
+    settings = {"provider": "static", "revision": [], "paths": ["a.dat"]}
+    provider = StaticProvider(DatasetRegistry(), tmp_path)
+    provider.required_settings = ("revision", "paths")
+    provider.setting_types = {"revision": int, "paths": list}
+
+    message = "Could not convert setting 'revision' to int for dataset 'sample'"
+    with pytest.raises(ValueError, match=message) as error:
+        provider._dataset_identity("sample", settings)
+    assert isinstance(error.value.__cause__, TypeError)
