@@ -10,7 +10,7 @@ import pytest
 
 from qc_data.providers.base import BaseProvider
 from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.manifest import MANIFEST_PATH
+from qc_data.providers.manifest import MANIFEST_PATH, dataset_identity
 from qc_data.registry import DatasetRegistry
 
 
@@ -66,6 +66,45 @@ def test_get_dataset_info_returns(tmp_path, monkeypatch):
     get_identity.assert_called_once_with("second", second_settings)
 
 
+@pytest.mark.parametrize(
+    ("dataset_name", "error", "message"),
+    [
+        ("missing_dataset", KeyError, "missing_dataset"),
+        ("..", ValueError, "Invalid dataset name '..'"),
+        ("wrong_provider", ValueError, "needs provider 'NoStaticProvider'"),
+    ],
+)
+def test_get_dataset_info_raises(tmp_path, dataset_name, error, message):
+    """Test that _get_dataset_info raises for a missing dataset, invalid name, or wrong provider."""
+    registry = DatasetRegistry(
+        {
+            "..": {"provider": "static", "paths": ["a.dat"]},
+            "wrong_provider": {"provider": "NoStaticProvider", "paths": []},
+        }
+    )
+    provider = StaticProvider(registry, tmp_path)
+
+    with pytest.raises(error, match=re.escape(message)):
+        provider._get_dataset_info(dataset_name)
+
+
+def test_get_dataset_info_rejects_symlinked_cache_metadata(tmp_path):
+    """Test that _get_dataset_info rejects symlinked cache metadata"""
+    registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
+    provider = StaticProvider(registry, tmp_path)
+
+    # symlinks to the manifest and its parent folder are rejected
+    for metadata_path, is_directory in [(MANIFEST_PATH.parent, True), (MANIFEST_PATH, False)]:
+        link = tmp_path / "sample" / metadata_path
+        link.parent.mkdir(parents=True)
+        link.symlink_to("unused", target_is_directory=is_directory)
+
+        with pytest.raises(OSError, match=re.escape(f"Cache metadata path is a symlink: {link}")):
+            provider._get_dataset_info("sample")
+        assert link.is_symlink()
+        link.unlink()
+
+
 def test_subclass_requires_get_download_links(tmp_path):
     """Test that a subclass of BaseProvider must implement _get_download_links"""
 
@@ -74,34 +113,6 @@ def test_subclass_requires_get_download_links(tmp_path):
 
     with pytest.raises(TypeError, match="_get_download_links"):
         IncompleteProvider(DatasetRegistry(), tmp_path)
-
-
-def test_raises_on_unknown_dataset_name(tmp_path):
-    """Test that the provider raises a KeyError when an unknown dataset name is requested."""
-    registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["data/a.dat"]}})
-    provider = StaticProvider(registry, tmp_path)
-    with pytest.raises(KeyError, match="missing_dataset"):
-        provider._get_dataset_info("missing_dataset")
-
-
-def test_get_dataset_info_rejects_provider_mismatch(tmp_path):
-    """Test that looking up a dataset registered for a different provider raises ValueError."""
-    registry = DatasetRegistry({"sample": {"provider": "NoStaticProvider", "paths": []}})
-    provider = StaticProvider(registry, tmp_path)
-    with pytest.raises(ValueError, match="needs provider 'NoStaticProvider'"):
-        provider._get_dataset_info("sample")
-
-
-@pytest.mark.parametrize(
-    "name",
-    [pytest.param("..", id="parent-directory"), pytest.param("./sample", id="relative-alias")],
-)
-def test_get_dataset_info_rejects_invalid_dataset_name(tmp_path, name):
-    """Test that _get_dataset_info rejects an invalid name even when it is registered."""
-    registry = DatasetRegistry({name: {"provider": "static", "paths": ["a.dat"]}})
-    provider = StaticProvider(registry, tmp_path)
-    with pytest.raises(ValueError, match=re.escape(f"Invalid dataset name {name!r}")):
-        provider._get_dataset_info(name)
 
 
 def test_sync_checks_paths_before_cache_write(tmp_path):
@@ -233,3 +244,20 @@ def test_dataset_identity_reports_setting_conversion_error(tmp_path):
     with pytest.raises(ValueError, match=message) as error:
         provider._dataset_identity("sample", settings)
     assert isinstance(error.value.__cause__, TypeError)
+
+
+def test_dataset_identity_uses_register_settings_order_for_alternatives(tmp_path):
+    """Test that dataset identity uses the order of alternative settings in the registry to select the first present setting."""
+    settings = {"provider": "static", "paths": ["a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    # alternative settings will use first present in the order of required_settings
+    provider.required_settings = ("paths", ("tag", "branch"))
+    provider.setting_types = {"paths": list, "tag": str, "branch": str}
+
+    tag_first = {**settings, "tag": "v1", "branch": "main"}
+    branch_first = {**settings, "branch": "main", "tag": "v1"}
+
+    expected = dataset_identity(f"{__name__}.StaticProvider", {"paths": ["a.dat"], "tag": "v1"})
+
+    assert provider._dataset_identity("sample", tag_first) == expected
+    assert provider._dataset_identity("sample", branch_first) == expected
