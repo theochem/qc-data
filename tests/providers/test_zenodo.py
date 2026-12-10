@@ -8,49 +8,37 @@ import pooch
 import pytest
 import requests
 
+from qc_data.providers.kernels import FileDownloadInfo
 from qc_data.providers.zenodo import ZenodoProvider
 from qc_data.registry import DatasetRegistry
 
 
 @pytest.mark.parametrize("record_id", [0, True, "invalid"], ids=["zero", "boolean", "text"])
-def test_list_and_fetch_raises_on_invalid_record_id(tmp_path, record_id):
-    """Test that list and fetch raise ValueError when the record_id is not a positive integer."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": record_id}})
-    provider = ZenodoProvider(registry, tmp_path)
-    with pytest.raises(ValueError, match="record_id"):
-        provider.list("nist")
-    with pytest.raises(ValueError, match="record_id"):
-        provider.fetch("nist")
+def test_get_download_links_rejects_invalid_record_id(tmp_path, record_id):
+    """A Zenodo record ID must be a positive integer."""
+    provider = ZenodoProvider(DatasetRegistry(), tmp_path)
+
+    with pytest.raises(ValueError, match="Invalid Zenodo record_id"):
+        provider._get_download_links({"record_id": record_id})
 
 
-def test_list_and_fetch_raises_without_doi_or_record_id(tmp_path, monkeypatch):
-    """Both operations require a DOI or record ID before reading the cached manifest."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo"}})
-    provider = ZenodoProvider(registry, tmp_path)
-    # monkeypatch read_manifest to raise AssertionError if called, since the provider should
-    read_manifest = Mock(side_effect=AssertionError("Unexpected manifest lookup"))
-    monkeypatch.setattr("qc_data.providers.base.read_manifest", read_manifest)
-    # check that list and fetch without DOI nor record_id raise an error before reading the manifest
+def test_dataset_identity_requires_doi_or_record_id(tmp_path):
+    """Test that a Zenodo dataset must have either a DOI or a record ID to identify it."""
+    provider = ZenodoProvider(DatasetRegistry(), tmp_path)
+
     with pytest.raises(ValueError, match="requires 'doi' or 'record_id'"):
-        provider.list("nist")
-    with pytest.raises(ValueError, match="requires 'doi' or 'record_id'"):
-        provider.fetch("nist")
+        provider._dataset_identity("nist", {"provider": "zenodo"})
 
 
-def test_list_and_fetch_propagates_http_error(tmp_path, monkeypatch):
-    """Test that list and fetch raise HTTPError when the Zenodo record_id is not found (404)."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 123}})
-    provider = ZenodoProvider(registry, tmp_path)
-
-    # monkeypatch requests.get to return a 404 response for the record_id endpoint
+def test_get_download_links_propagates_record_http_error(tmp_path, monkeypatch):
+    """A missing Zenodo record raises the HTTP error from its files endpoint."""
+    provider = ZenodoProvider(DatasetRegistry(), tmp_path)
     response = requests.Response()
     response.status_code = 404
     monkeypatch.setattr(requests, "get", Mock(return_value=response))
 
     with pytest.raises(requests.HTTPError, match="404"):
-        provider.list("nist")
-    with pytest.raises(requests.HTTPError, match="404"):
-        provider.fetch("nist")
+        provider._get_download_links({"record_id": 123})
 
 
 def test_record_id_rejects_not_list_entries(tmp_path, monkeypatch):
@@ -70,124 +58,42 @@ def test_record_id_rejects_not_list_entries(tmp_path, monkeypatch):
     assert provider.list("nist") == []
 
 
-def test_list_uses_registered_dataset(tmp_path, monkeypatch):
-    """Test that the ZenodoProvider uses the correct DOI for each registered dataset."""
-    registry = DatasetRegistry(
-        {
-            "first": {"provider": "zenodo", "doi": "10.5281/zenodo.1"},
-            "second": {"provider": "zenodo", "doi": "10.5281/zenodo.2"},
-        }
-    )
-    provider = ZenodoProvider(registry, tmp_path)
-
-    # monkeypatch Pooch's DOI registry loader to save the DOI URL instead of contacting Zenodo
-    requested_urls = []
-
-    def load_registry_from_doi(record):
-        # save the requested URL for later assertion
-        requested_urls.append(record.base_url)
-
-    monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
-
-    # list each dataset and assert that the correct DOI URL was requested
-    provider.list("first")
-    assert requested_urls == ["doi:10.5281/zenodo.1/"]
-
-    provider.list("second")
-    assert requested_urls == ["doi:10.5281/zenodo.1/", "doi:10.5281/zenodo.2/"]
-
-
 def test_doi_takes_precedence_over_record_id(tmp_path, monkeypatch):
     """Test that a dataset with both a DOI and record_id uses the DOI for listing."""
-    # An invalid record_id would raise ValueError if the provider used it.
-    registry = DatasetRegistry(
-        {"nist": {"provider": "zenodo", "doi": "10.5281/zenodo.1", "record_id": 0}}
-    )
-    provider = ZenodoProvider(registry, tmp_path)
+    doi = "10.5281/zenodo.2"
+    # add invalid record_id (if used raises an error) to check that the DOI is used
+    settings = {"provider": "zenodo", "doi": doi, "record_id": 0}
+    provider = ZenodoProvider(DatasetRegistry({"nist": settings}), tmp_path)
+    digest = sha256(b"hydrogen").hexdigest()
 
+    # patch the registry to check that the DOI is and add a file with its checksum to the registry
     def load_registry_from_doi(record):
-        record.registry["H.dat"] = sha256(b"hydrogen").hexdigest()
+        assert record.base_url == f"doi:{doi}/"
+        record.registry["H.dat"] = digest
 
     monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
 
-    # did not raise ValueError, so the DOI was used instead of the record_id
-    assert provider.list("nist") == ["H.dat"]
+    files = provider._get_download_links(settings)
+    assert files["H.dat"].checksum == f"sha256:{digest}"
 
 
-def test_fetch_reuses_cached_file(tmp_path, monkeypatch):
-    """Test that a file already in the cache is returned without downloading it again."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "doi": "10.5281/zenodo.2"}})
-    provider = ZenodoProvider(registry, tmp_path)
-
-    # put H.dat in the dataset's cache directory, so fetch finds it without downloading
-    cached_file = tmp_path / "nist" / "H.dat"
-    cached_file.parent.mkdir()
-    cached_file.write_bytes(b"hydrogen")
-
-    # monkeypatch Pooch's DOI registry loader to add H.dat to the registry with its checksum
-    def load_registry_from_doi(record):
-        record.registry["H.dat"] = sha256(b"hydrogen").hexdigest()
-
-    monkeypatch.setattr(pooch.Pooch, "load_registry_from_doi", load_registry_from_doi)
-    # monkeypatch Pooch's HTTPDownloader to raise error if called (indicates local cache not used)
-    unexpected_request = Mock(side_effect=AssertionError("Unexpected HTTP request"))
-    monkeypatch.setattr(requests.Session, "request", unexpected_request)
-    # check that fetch returns the cached file without downloading it
-    assert provider.fetch("nist", path="H.dat") == [cached_file]
-
-
-def test_list_requests_files_for_record_id(tmp_path, monkeypatch):
-    """Test that list requests the record's files and returns the filename from the response."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": "23916360"}})
-    provider = ZenodoProvider(registry, tmp_path)
-
-    record_file_entry = {
-        "key": "H data.dat",
-        "checksum": "md5:" + md5(b"hello").hexdigest(),
-        "links": {"content": "https://example.invalid/download/asset-42"},
-    }
+def test_get_download_links_reads_record_metadata(tmp_path, monkeypatch):
+    """Test that the provider reads the record metadata from Zenodo."""
+    settings = {"provider": "zenodo", "record_id": "23916360"}
+    provider = ZenodoProvider(DatasetRegistry({"nist": settings}), tmp_path)
+    # monkeypatch requests.get to return zenodo record metadata with a file and its checksum
+    content_url = "https://example.invalid/download/asset-42"
+    checksum = "md5:" + md5(b"hello").hexdigest()
+    entry = {"key": "H data.dat", "checksum": checksum, "links": {"content": content_url}}
     response = Mock()
-    response.json.return_value = {"entries": [record_file_entry]}
+    response.json.return_value = {"entries": [entry]}
     get = Mock(return_value=response)
     monkeypatch.setattr(requests, "get", get)
 
-    files = provider.list("nist")
-    # check that ZenodoProvider constructed the correct URL for getting the record's files
+    files = provider._get_download_links(settings)
+    # check that _get_download_links gives expected return value
     get.assert_called_once_with("https://zenodo.org/api/records/23916360/files", timeout=ANY)
-    # check that list returns the filename from the Zenodo response
-    assert files == ["H data.dat"]
-
-
-def test_fetch_uses_download_url_from_record_metadata(tmp_path, monkeypatch):
-    """Test that fetch downloads files from the record's metadata."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 23916360}})
-    provider = ZenodoProvider(registry, tmp_path)
-
-    # mock the Zenodo record's response to list a single file with its checksum and content URL
-    content_url = "https://example.invalid/download/asset-42"
-    record_file_entry = {
-        "key": "H data.dat",
-        "checksum": "md5:" + md5(b"hello").hexdigest(),
-        "links": {"content": content_url},
-    }
-    response = Mock()
-    response.json.return_value = {"entries": [record_file_entry]}
-    monkeypatch.setattr(requests, "get", Mock(return_value=response))
-
-    downloaded_urls = []
-
-    # mock the HTTPDownloader to record the URL and write mock bytes to output_file
-    def download(downloader, url, output_file, pooch):
-        downloaded_urls.append(url)
-        Path(output_file).write_bytes(b"hello")
-
-    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
-
-    cached_file = tmp_path / "nist" / "H data.dat"
-    fetched_files = provider.fetch("nist", "H data.dat")
-    assert downloaded_urls == [content_url]
-    assert fetched_files == [cached_file]
-    assert cached_file.read_bytes() == b"hello"
+    assert files == {"H data.dat": FileDownloadInfo(url=content_url, checksum=checksum)}
 
 
 def test_fetch_downloads_files_from_doi_record(tmp_path, monkeypatch):
@@ -267,36 +173,3 @@ def test_list_raises_on_duplicate_filenames(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="Duplicate file 'H.dat'"):
         provider.list("nist")
-
-
-def test_manifest_reuse_depends_on_selected_id(tmp_path, monkeypatch):
-    """Test that equivalent record IDs reuse a manifest, and DOI takes precedence over record ID."""
-    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 1}})
-    settings = registry.datasets["nist"]
-    provider = ZenodoProvider(registry, tmp_path)
-    get_links = Mock(return_value={})
-    monkeypatch.setattr(provider, "_get_download_links", get_links)
-
-    # list calls _get_download_links to create the manifest for the first time
-    provider.list("nist")
-    get_links.assert_called_once()
-
-    # record_id as equivalent string keeps manifest so _get_download_links is not called again
-    settings["record_id"] = "1"
-    provider.list("nist")
-    get_links.assert_called_once()
-
-    # list for different record_id creates new manifest so calls _get_download_links again
-    settings["record_id"] = 2
-    provider.list("nist")
-    assert get_links.call_count == 2
-
-    # doi wins over record_id, manifest identity now based on DOI, call _get_download_links
-    settings["doi"] = "10.5281/zenodo.2"
-    provider.list("nist")
-    assert get_links.call_count == 3
-
-    # doi wins over record_id, manifest identity based on DOI is not affected by record_id change
-    settings["record_id"] = 3
-    provider.list("nist")
-    assert get_links.call_count == 3
