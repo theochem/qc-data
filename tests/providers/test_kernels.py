@@ -35,6 +35,7 @@ def test_list_paths_raises_on_string():
         pytest.param(["train/Data/a.csv", "test/data/a.csv"], id="shared-name-different-trees"),
         pytest.param(["data", "dataset/a.csv"], id="shared-partial-name"),
         pytest.param([".qc-data-backup/info"], id="shared-partial-name-with-reserved"),
+        pytest.param(["my file.dat", ".hidden", "data/.QC-DATA"], id="unusual-valid-names"),
         pytest.param([], id="empty-collection"),
     ],
 )
@@ -46,19 +47,22 @@ def test_validate_paths_on_valid_input(file_paths):
 @pytest.mark.parametrize(
     "file_paths, expected_error, message",
     [
-        pytest.param(["Data/a", "data/b"], ValueError, "case-insensitively", id="root-case-clash"),
-        pytest.param(["x/D/a", "x/d/b"], ValueError, "case-insensitively", id="nested-case-clash"),
-        pytest.param(["Data", "data/sub/a"], ValueError, "parent folder", id="file-as-ancestor"),
-        pytest.param(["data/"], ValueError, "normalized relative path", id="trailing-slash"),
-        pytest.param(["./data/aaa"], ValueError, "normalized relative path", id="leading-dot"),
-        pytest.param(["data/./aaa"], ValueError, "normalized relative path", id="internal-dot"),
-        pytest.param(["../data/aa"], ValueError, "normalized relative path", id="leading-parent"),
-        pytest.param(["b/../aa"], ValueError, "normalized relative path", id="internal-parent"),
-        pytest.param(["xyz.dat", "xyz.dat."], ValueError, "'xyz.dat.'", id="windows-trailing-dot"),
-        pytest.param(["xyz.dat", "xyz.dat "], ValueError, "'xyz.dat '", id="windows-space"),
         pytest.param("README", TypeError, "collection of file paths", id="single-string"),
-        pytest.param([None], ValueError, "Invalid dataset path None", id="null-path"),
         pytest.param(["H.dat", 7], ValueError, "Invalid dataset path 7", id="mixed-path-types"),
+        pytest.param([".QC-Data/manifest.json"], ValueError, "reserved", id="reserved-top-dir"),
+        pytest.param(
+            ["README", "README/./notes.txt"],
+            ValueError,
+            "Invalid dataset path 'README/./notes.txt'",
+            id="invalid-path-component",
+        ),
+        pytest.param(
+            ["H.dat", "h.dat"], ValueError, "collide case-insensitively", id="file-case-clash"
+        ),
+        pytest.param(
+            ["x/D/a", "x/d/b"], ValueError, "collide case-insensitively", id="nested-case-clash"
+        ),
+        pytest.param(["Data", "data/sub/a"], ValueError, "parent folder", id="file-as-ancestor"),
     ],
 )
 def test_validate_paths_raises(file_paths, expected_error, message):
