@@ -113,6 +113,9 @@ def test_manifest_read_write_consistency(tmp_path):
     info_b = FileDownloadInfo(url="https://example.org/b", checksum="md5:" + "b" * 32)
     identity = dataset_identity("provider", {})
     write_manifest(manifest_path, identity, {"b": info_b, "a": info_a})
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["schema"] == 1
+    assert set(manifest["files"]) == {"a", "b"}
     # reading the manifest back gives each path its own download information
     assert read_manifest(manifest_path) == (identity, {"a": info_a, "b": info_b})
 
