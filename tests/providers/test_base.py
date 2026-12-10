@@ -1,8 +1,9 @@
 """Test listing and fetching datasets through BaseProvider."""
 
+import re
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pooch
 import pytest
@@ -16,6 +17,8 @@ class StaticProvider(BaseProvider):
     """Serve fixed paths from the registry. Each file contains its own path."""
 
     provider = "static"
+    required_settings = ("paths",)
+    setting_types = {"paths": list}
 
     def _get_download_links(self, dataset):
         # read paths from the registry and return them as FileDownloadInfo objects
@@ -43,15 +46,23 @@ def test_relative_cache_root_stays_fixed_after_chdir(tmp_path, monkeypatch):
     assert provider.cache_root == tmp_path / "cache"
 
 
-def test_get_dataset_info_returns(tmp_path):
-    """Test that _get_dataset_info returns the dataset settings and cache directory path."""
+def test_get_dataset_info_returns(tmp_path, monkeypatch):
+    """Test that _get_dataset_info returns the dataset settings, cache directory, and identity."""
     second_settings = {"provider": "static", "paths": ["b.dat"]}
     registry = DatasetRegistry(
         {"first": {"provider": "static", "paths": ["a.dat"]}, "second": second_settings}
     )
     provider = StaticProvider(registry, tmp_path)
 
-    assert provider._get_dataset_info("second") == (second_settings, tmp_path / "second")
+    second_identity = "2" * 64
+    get_identity = Mock(return_value=second_identity)
+    monkeypatch.setattr(provider, "_dataset_identity", get_identity)
+    assert provider._get_dataset_info("second") == (
+        second_settings,
+        tmp_path / "second",
+        second_identity,
+    )
+    get_identity.assert_called_once_with("second", second_settings)
 
 
 def test_subclass_requires_get_download_links(tmp_path):
@@ -69,61 +80,61 @@ def test_raises_on_unknown_dataset_name(tmp_path):
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["data/a.dat"]}})
     provider = StaticProvider(registry, tmp_path)
     with pytest.raises(KeyError, match="missing_dataset"):
-        provider.list("missing_dataset")
-    with pytest.raises(KeyError, match="missing_dataset"):
-        provider.fetch("missing_dataset")
+        provider._get_dataset_info("missing_dataset")
 
 
-def test_rejects_provider_mismatch(tmp_path):
-    """Test that the provider raises a ValueError when the dataset names a different provider."""
+def test_get_dataset_info_rejects_provider_mismatch(tmp_path):
+    """Test that looking up a dataset registered for a different provider raises ValueError."""
     registry = DatasetRegistry({"sample": {"provider": "NoStaticProvider", "paths": []}})
     provider = StaticProvider(registry, tmp_path)
     with pytest.raises(ValueError, match="needs provider 'NoStaticProvider'"):
-        provider.list("sample")
-    with pytest.raises(ValueError, match="needs provider 'NoStaticProvider'"):
-        provider.fetch("sample")
+        provider._get_dataset_info("sample")
 
 
-def test_rejects_invalid_dataset_name(tmp_path):
-    """Test that the provider raises a ValueError when the requested dataset name is invalid."""
-    registry = DatasetRegistry({"..": {"provider": "static", "paths": ["a.dat"]}})
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param("..", id="parent-directory"), pytest.param("./sample", id="relative-alias")],
+)
+def test_get_dataset_info_rejects_invalid_dataset_name(tmp_path, name):
+    """Test that _get_dataset_info rejects an invalid name even when it is registered."""
+    registry = DatasetRegistry({name: {"provider": "static", "paths": ["a.dat"]}})
     provider = StaticProvider(registry, tmp_path)
-    with pytest.raises(ValueError, match="Invalid dataset name"):
-        provider.list("..")
-    with pytest.raises(ValueError, match="Invalid dataset name"):
-        provider.fetch("..")
+    with pytest.raises(ValueError, match=re.escape(f"Invalid dataset name {name!r}")):
+        provider._get_dataset_info(name)
 
 
-def test_rejects_invalid_file_path(tmp_path):
-    """Test that the provider raises a ValueError when a dataset file path is invalid."""
+def test_sync_checks_paths_before_cache_write(tmp_path):
+    """Test that an invalid path anywhere in the remote listing prevents the first cache write."""
     # "bad/" names a folder, not a file, and is rejected even when only "data/a.dat" is requested
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["data/a.dat", "bad/"]}})
     provider = StaticProvider(registry, tmp_path)
     with pytest.raises(ValueError, match="bad/"):
-        provider.list("sample", path="data/a.dat")
-    with pytest.raises(ValueError, match="bad/"):
-        provider.fetch("sample", path="data/a.dat")
+        provider._sync_cache_and_list_paths("sample", path="data/a.dat", recursive=False)
+    # no cache directory is created when the request fails
+    assert not (tmp_path / "sample").exists()
 
 
-def test_raises_on_missing_path(tmp_path):
-    """Test that the provider raises a FileNotFoundError when the requested path is missing."""
+def test_sync_does_not_create_cache_on_missing_path(tmp_path):
+    """Test that the first request for a missing path leaves the cache directory uncreated."""
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["data/a.dat"]}})
     provider = StaticProvider(registry, tmp_path)
     with pytest.raises(FileNotFoundError, match="missing_path"):
-        provider.list("sample", path="missing_path")
-    with pytest.raises(FileNotFoundError, match="missing_path"):
-        provider.fetch("sample", path="missing_path")
+        provider._sync_cache_and_list_paths("sample", path="missing_path", recursive=False)
+    assert not (tmp_path / "sample").exists()
 
 
-def test_list_directory_recursion(tmp_path):
-    """Test listing with recursion enabled and disabled."""
-    paths = ["other/c.dat", "data/sub/b.dat", "data/a.dat"]
-    registry = DatasetRegistry({"sample": {"provider": "static", "paths": paths}})
-    provider = StaticProvider(registry, tmp_path)
-    # list() returns only immediate files and folders when recursive=False
-    assert provider.list("sample", path="data") == ["data/a.dat", "data/sub"]
-    # list() returns all files when recursive=True
-    assert provider.list("sample", path="data", recursive=True) == ["data/a.dat", "data/sub/b.dat"]
+def test_list_forwards_listing_options_and_returns_paths(tmp_path, monkeypatch):
+    """Test that list passes the requested path and recursion flag and returns the listing."""
+    provider = StaticProvider(DatasetRegistry(), tmp_path)
+    cache_dir = tmp_path / "sample"
+    # mock _sync_cache_and_list_paths to return a cache directory and a listing of files
+    sync = Mock(side_effect=[(cache_dir, {}, ["data"]), (cache_dir, {}, ["data/sub/a.dat"])])
+    monkeypatch.setattr(provider, "_sync_cache_and_list_paths", sync)
+
+    assert provider.list("sample") == ["data"]
+    assert provider.list("sample", path="data", recursive=True) == ["data/sub/a.dat"]
+    # check that the sync method was called with the expected arguments on each listing
+    assert sync.call_args_list == [call("sample", "", False), call("sample", "data", True)]
 
 
 def test_fetch_directory_recursion(tmp_path, monkeypatch):
