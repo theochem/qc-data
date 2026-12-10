@@ -20,13 +20,33 @@ from .manifest import MANIFEST_PATH, dataset_identity, read_manifest, write_mani
 class BaseProvider(ABC):
     """Manage registered datasets under ``<cache_root>/<dataset name>/``.
 
-    Each subclass should set ``provider`` to the corresponding provider string,
-    ``required_settings`` to the registry keys required for that provider datasets, and implement
-    :meth:`_get_download_links`.
+    Each subclass should set ``provider``, ``required_settings``, ``setting_types``, and implement
+    :meth:`_get_download_links`. The ``provider`` string identifies the provider in the registry.
+    Each entry in ``required_settings`` names a required registry key, or a tuple of alternatives,
+    of which at least one must be present. ``setting_types`` gives the type used for each selected
+    value when computing the cache identity.
+
+    Examples
+    --------
+    Here is a minimal provider that requires either ``key1`` or ``key2``, and also ``key3``.
+    When both ``key1`` and ``key2`` are present, the cache identity uses ``key1``. The
+    ``_get_download_links`` method must return a dictionary mapping each dataset-relative file path
+    to a :class:`FileDownloadInfo` with its download URL and checksum.
+
+    .. code-block:: python
+
+        class MyProvider(BaseProvider):
+            provider = "my_provider"
+            required_settings = (("key1", "key2"), "key3")
+            setting_types = {"key1": str, "key2": int, "key3": float}
+
+            def _get_download_links(self, dataset: dict) -> dict[str, FileDownloadInfo]:
+                ...
     """
 
     provider: str
-    required_settings: tuple[str, ...] = ()
+    required_settings: tuple[str | tuple[str, ...], ...] = ()
+    setting_types: dict[str, type] = {}
 
     def __init__(self, registry: DatasetRegistry, cache_root: str | Path):
         """Initialize the provider with a dataset registry and a local cache root.
@@ -272,18 +292,52 @@ class BaseProvider(ABC):
         return dataset, cache_dir
 
     def _dataset_identity(self, name: str, dataset: dict) -> str:
-        """Check required settings and identify the version this provider would fetch."""
-        provider_class = type(self)
-        for key in self.required_settings:
-            if key not in dataset:
+        """Identify the version this provider would fetch.
+
+        Parameters
+        ----------
+        name : str
+            Dataset name in the provider's registry.
+        dataset : dict
+            Settings of the dataset, from ``registry.datasets[name]``.
+
+        Returns
+        -------
+        str
+            Hash of the provider class name and the selected settings. Each group of alternatives
+            contributes its first available key, with its value converted using ``setting_types``.
+        """
+        # settings is a dictionary of the dataset settings that uniquely identify it.
+        settings = {}
+        for required in self.required_settings:
+            # wrap a single string key in a tuple to avoid iterating over its characters.
+            keys = (required,) if isinstance(required, str) else required
+            # iterate over the alternatives in order, select the first one found
+            for key in keys:
+                if key in dataset:
+                    break
+            # no break, did not find any of the required alternative settings in the dataset
+            else:
+                expected = " or ".join(repr(key) for key in keys)
                 raise ValueError(
-                    f"Dataset {name!r} has no setting {key!r}, which {provider_class.__name__} needs"
+                    f"Dataset {name!r} requires {expected} for provider {self.provider!r}"
                 )
+
+            # convert selected setting value to the type specified in ``setting_types`` so
+            # equivalent TOML settings, e.g. id = 123 and id = "123", produce the same identity.
+            setting_type = self.setting_types[key]
+            try:
+                settings[key] = setting_type(dataset[key])
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError(
+                    f"Could not convert setting {key!r} to {setting_type.__name__} "
+                    f"for dataset {name!r}"
+                ) from error
+
+        provider_class = type(self)
+        # make identity hash with full class name and the selected settings
+        # e.g. ("qc_data.providers.github.GitHubProvider", {"repo": "my-repo"})
         return dataset_identity(
             f"{provider_class.__module__}.{provider_class.__qualname__}",
-            self._identity_settings(dataset),
+            settings,
         )
-
-    def _identity_settings(self, dataset: dict) -> dict:
-        """Return the settings that determine the file list for this provider."""
-        return {key: dataset[key] for key in self.required_settings}
