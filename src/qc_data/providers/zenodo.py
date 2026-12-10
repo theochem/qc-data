@@ -33,6 +33,8 @@ class ZenodoProvider(BaseProvider):
     """
 
     provider = "zenodo"
+    required_settings = (("doi", "record_id"),)
+    setting_types = {"doi": str, "record_id": str}
 
     def _get_download_links(self, dataset: dict) -> dict[str, FileDownloadInfo]:
         if "doi" in dataset:
@@ -55,9 +57,6 @@ class ZenodoProvider(BaseProvider):
                 file_url = record.get_url(file_path)
                 files[file_path] = FileDownloadInfo(url=file_url, checksum=checksum)
             return files
-
-        if "record_id" not in dataset:
-            raise ValueError("A Zenodo dataset requires 'doi' or 'record_id'")
 
         record_id = dataset["record_id"]
         if not re.fullmatch(r"[1-9][0-9]*", str(record_id)):
