@@ -388,3 +388,90 @@ def test_sync_detects_changed_checksum_outside_requested_path(tmp_path, monkeypa
     assert listed_paths == ["a.dat"]
     clean_cache.assert_called_once_with(cache_dir, old_files, new_files)
     assert read_manifest(manifest) == (provider._dataset_identity("sample", settings), new_files)
+
+
+def test_sync_preserves_cache_on_missing_path(tmp_path):
+    """Test that the cache is preserved when requested file is missing from the remote listing."""
+    settings = {"provider": "static", "paths": ["new.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    cache_dir = tmp_path / "sample"
+    manifest_file_path = cache_dir / MANIFEST_PATH
+    # write manifest corresponding to dataset with file "old.dat"
+    register_files = provider._get_download_links({"paths": ["old.dat"]})
+    write_manifest(manifest_file_path, "0" * 64, register_files)
+    old_file_manifest = manifest_file_path.read_bytes()
+    cached_file = cache_dir / "old.dat"
+    cached_file.write_bytes(b"old.dat")
+
+    # static provider search in paths given in settings, so "old.dat" is not found
+    with pytest.raises(FileNotFoundError, match=re.escape("old.dat")):
+        provider._sync_cache_and_list_paths("sample", path="old.dat", recursive=False)
+
+    # the manifest and cached file should be preserved after the failed request
+    assert manifest_file_path.read_bytes() == old_file_manifest
+    assert cached_file.read_bytes() == b"old.dat"
+
+
+def test_clean_cache_removes_obsolete_files_and_empty_folders(tmp_path):
+    """Test that _clean_cache removes files not in the new listing and empty folders."""
+    old_register = FileDownloadInfo(
+        url="https://example.invalid/v1", checksum=f"sha256:{sha256(b'v1').hexdigest()}"
+    )
+    new_register = FileDownloadInfo(
+        url="https://example.invalid/v2", checksum=f"sha256:{sha256(b'v2').hexdigest()}"
+    )
+    # dicts with files to remove, update, and leave unchanged, including a nested file to remove
+    old_files = {
+        "nested/removed": old_register,
+        "stale": old_register,
+        "updated": old_register,
+        "unchanged": old_register,
+    }
+    new_files = {"stale": new_register, "updated": new_register, "unchanged": old_register}
+
+    # write the old files to the cache
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested/removed").write_bytes(b"v1")
+    (tmp_path / "stale").write_bytes(b"v1")
+    (tmp_path / "updated").write_bytes(b"v2")
+    (tmp_path / "unchanged").write_bytes(b"local edits")
+    (tmp_path / "untracked").write_bytes(b"local file")
+
+    BaseProvider._clean_cache(tmp_path, old_files, new_files)
+
+    # the removed files and their empty parent folder should be gone
+    assert not (tmp_path / "nested").exists()
+    assert not (tmp_path / "stale").exists()
+    assert (tmp_path / "updated").read_bytes() == b"v2"
+    # the unchanged file should remain because is in new_files
+    assert (tmp_path / "unchanged").read_bytes() == b"local edits"
+    # untracked files not in old_files or new_files should remain untouched
+    assert (tmp_path / "untracked").read_bytes() == b"local file"
+
+
+def test_clean_cache_skips_symlinks_and_metadata(tmp_path):
+    """Test that _clean_cache preserves symlinks and skips the cache metadata directory."""
+    cache_dir = tmp_path / "sample"
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents=True)
+    (outside / "data").write_bytes(b"old")
+
+    # an empty folder inside .qc-data would be removed if cleanup entered it
+    metadata_folder = cache_dir / MANIFEST_PATH.parent / "empty"
+    metadata_folder.mkdir(parents=True)
+
+    # link to both a file and a directory outside the cache
+    (cache_dir / "linked-file").symlink_to(outside / "data")
+    (cache_dir / "linked-folder").symlink_to(outside, target_is_directory=True)
+
+    # there are no new files, so all old files should be removed (except symlinks and metadata)
+    info = FileDownloadInfo(url="https://example.invalid/data", checksum="sha256:" + "0" * 64)
+    old_files = {"linked-file": info, "linked-folder/data": info}
+    BaseProvider._clean_cache(cache_dir, old_files, new_files={})
+
+    # the links should survive, along with the file and empty folder outside the cache
+    assert (cache_dir / "linked-file").is_symlink()
+    assert (cache_dir / "linked-folder").is_symlink()
+    assert (outside / "data").read_bytes() == b"old"
+    assert (outside / "empty").is_dir()
+    assert metadata_folder.is_dir()
