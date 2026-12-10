@@ -241,6 +241,18 @@ def test_cached_dataset_requires_new_setting(tmp_path, monkeypatch):
             method("sample")
 
 
+def test_dataset_identity_matches_for_equivalent_converted_settings(tmp_path):
+    """Test dataset identities match when specified type conversion of registry values are equal."""
+    provider = StaticProvider(DatasetRegistry(), tmp_path)
+    provider.required_settings = ("record_id",)
+    provider.setting_types = {"record_id": str}
+
+    integer_id = provider._dataset_identity("sample", {"record_id": 1})
+    string_id = provider._dataset_identity("sample", {"record_id": "1"})
+
+    assert integer_id == string_id
+
+
 def test_dataset_identity_reports_setting_conversion_error(tmp_path):
     """Test that dataset identity reports setting conversion error"""
     settings = {"provider": "static", "revision": [], "paths": ["a.dat"]}
