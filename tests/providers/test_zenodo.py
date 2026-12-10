@@ -23,10 +23,14 @@ def test_list_and_fetch_raises_on_invalid_record_id(tmp_path, record_id):
         provider.fetch("nist")
 
 
-def test_list_and_fetch_raises_without_doi_or_record_id(tmp_path):
-    """Test that list and fetch raise ValueError when the dataset has no DOI or record_id."""
+def test_list_and_fetch_raises_without_doi_or_record_id(tmp_path, monkeypatch):
+    """Both operations require a DOI or record ID before reading the cached manifest."""
     registry = DatasetRegistry({"nist": {"provider": "zenodo"}})
     provider = ZenodoProvider(registry, tmp_path)
+    # monkeypatch read_manifest to raise AssertionError if called, since the provider should
+    read_manifest = Mock(side_effect=AssertionError("Unexpected manifest lookup"))
+    monkeypatch.setattr("qc_data.providers.base.read_manifest", read_manifest)
+    # check that list and fetch without DOI nor record_id raise an error before reading the manifest
     with pytest.raises(ValueError, match="requires 'doi' or 'record_id'"):
         provider.list("nist")
     with pytest.raises(ValueError, match="requires 'doi' or 'record_id'"):
@@ -301,3 +305,36 @@ def test_list_raises_on_duplicate_filenames(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="Duplicate file 'H.dat'"):
         provider.list("nist")
+
+
+def test_manifest_reuse_depends_on_selected_id(tmp_path, monkeypatch):
+    """Test that equivalent record IDs reuse a manifest, and DOI takes precedence over record ID."""
+    registry = DatasetRegistry({"nist": {"provider": "zenodo", "record_id": 1}})
+    settings = registry.datasets["nist"]
+    provider = ZenodoProvider(registry, tmp_path)
+    get_links = Mock(return_value={})
+    monkeypatch.setattr(provider, "_get_download_links", get_links)
+
+    # list calls _get_download_links to create the manifest for the first time
+    provider.list("nist")
+    get_links.assert_called_once()
+
+    # record_id as equivalent string keeps manifest so _get_download_links is not called again
+    settings["record_id"] = "1"
+    provider.list("nist")
+    get_links.assert_called_once()
+
+    # list for different record_id creates new manifest so calls _get_download_links again
+    settings["record_id"] = 2
+    provider.list("nist")
+    assert get_links.call_count == 2
+
+    # doi wins over record_id, manifest identity now based on DOI, call _get_download_links
+    settings["doi"] = "10.5281/zenodo.2"
+    provider.list("nist")
+    assert get_links.call_count == 3
+
+    # doi wins over record_id, manifest identity based on DOI is not affected by record_id change
+    settings["record_id"] = 3
+    provider.list("nist")
+    assert get_links.call_count == 3
