@@ -17,9 +17,16 @@ def test_list_paths_expected_returns():
     file_paths = ["data/sub/b.csv", "data/a.csv", "README"]
 
     assert list_paths(file_paths) == ["README", "data"]
+    assert list_paths(file_paths, recursive=True) == ["README", "data/a.csv", "data/sub/b.csv"]
     assert list_paths(file_paths, "data") == ["data/a.csv", "data/sub"]
     assert list_paths(file_paths, "data", recursive=True) == ["data/a.csv", "data/sub/b.csv"]
     assert list_paths(file_paths, "data/a.csv") == ["data/a.csv"]
+
+
+def test_list_paths_rejects_partial_directory_name():
+    """Test that list_paths raises FileNotFoundError when a partial directory name is provided."""
+    with pytest.raises(FileNotFoundError, match="'data/sub'"):
+        list_paths(["data/subdir/a.dat"], "data/sub")
 
 
 def test_list_paths_raises_on_string():
